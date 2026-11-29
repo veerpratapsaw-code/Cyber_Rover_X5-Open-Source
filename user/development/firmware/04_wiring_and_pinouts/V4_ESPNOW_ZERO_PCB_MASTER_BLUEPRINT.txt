@@ -1,0 +1,185 @@
+================================================================================
+CYBERROVER X5 — VERSION 4.0: PURE ESP-NOW + VDO.NINJA MASTER BLUEPRINT
+================================================================================
+Lead Architect : Veer Pratap Saw (Veer) | Class 10 Student
+System Target  : Zero-PCB Dual-ESP32 Architecture + Path to Unlimited 5G Control
+Created        : November 27, 2026
+
+--------------------------------------------------------------------------------
+1. OVERALL SYSTEM ROADMAP (IN EXACT ORDER OF EXECUTION)
+--------------------------------------------------------------------------------
+Phase 1 — Hardware Audit & Zero-PCB Assembly (DO THIS FIRST):
+  1. Keep existing Lower Deck 100% untouched (4x Johnson 600 RPM motors, dual
+     BTS7960 drivers, 3S 2200mAh LiPo, 5V UBEC/Buck).
+  2. Bench-test the half-damaged TB6612FNG with a multimeter (verify no VM-GND
+     or VCC-GND short, and confirm both channels or remaining half-bridges work).
+  3. Solder the cleanest Zero-PCB carrier using FEMALE PIN HEADERS for both the
+     30-pin ESP32 DevKit V1 and the TB6612FNG (easy replacement, zero permanent damage).
+
+Phase 2 — Pure ESP-NOW Local Control (~100m+ Range):
+  1. TX Node (Laptop Dongle): 38-pin USB Type-C ESP32 plugged straight into laptop
+     USB-C port. Zero external wires required. Runs ESP-NOW Channel 1 (WIFI_PS_NONE).
+  2. RX Node (Rover Brain): 30-pin Micro-USB ESP32 on the car's Zero-PCB.
+     Handles ESP-NOW RX, 20 kHz LEDC PWM motor ramp, current sensing, and 12V LED/Buzzer.
+
+Phase 3 — Live Unlimited-Range Video (VDO.Ninja):
+  1. Mount smartphone on top deck using 12-15mm EVA foam pad (kills rolling-shutter jello).
+  2. Stream via VDO.Ninja (640x360, 30 FPS, 600 kbps, H.264, noaudio=1, buffer=0, cover=0).
+
+Phase 4 — Unlimited 4G/5G Control Range Upgrade:
+  1. Connect the mounted smartphone to the 30-pin ESP32 Micro-USB port via USB-C OTG.
+  2. Keep ESP32 GPIO 1 (TX0) and GPIO 3 (RX0) 100% free on the Zero PCB so USB-OTG
+     serial works natively with zero hardware changes!
+  3. Laptop Python Cockpit sends packets over Tailscale UDP -> Phone Termux -> USB-OTG
+     -> ESP32 Serial0 @ 115200 baud (with ESP-NOW kept alive as local fail-safe).
+
+--------------------------------------------------------------------------------
+2. EXACT 30-PIN MICRO-USB ESP32 DEVKIT V1 PINOUT (ROVER RX ZERO-PCB)
+--------------------------------------------------------------------------------
+Designed for ZERO wire crossovers and ZERO boot-glitch / strapping conflicts:
+
+[LEFT EDGE OF ESP32 = 100% POWERTRAIN (BTS7960 DRIVERS & SENSORS)]
+  * VP  (GPIO 36) [ADC1_CH0]  --> (Reserved) 3S Battery Voltage Divider
+  * D34 (GPIO 34) [ADC1_CH6]  --> Left BTS7960 Current Sense (R_IS + L_IS joined)
+  * D35 (GPIO 35) [ADC1_CH7]  --> Right BTS7960 Current Sense (R_IS + L_IS joined)
+  * D32 (GPIO 32) [LEDC PWM]  --> Right BTS7960 RPWM (Forward)
+  * D33 (GPIO 33) [LEDC PWM]  --> Right BTS7960 LPWM (Reverse)
+  * D25 (GPIO 25) [LEDC PWM]  --> Left BTS7960 RPWM (Forward)
+  * D26 (GPIO 26) [LEDC PWM]  --> Left BTS7960 LPWM (Reverse)
+  * GND                       --> Common Star Ground
+  * VIN                       --> 5.0V from Buck Converter (+ 470uF-1000uF cap to GND)
+
+[RIGHT EDGE OF ESP32 = 100% ACCESSORIES & EXPANSION]
+  * D22 (GPIO 22)             --> (Reserved) I2C SCL for 0.96" Rover OLED
+  * TX0 (GPIO 1)              --> (Keep FREE) USB Serial & Future Phone OTG TX
+  * RX0 (GPIO 3)              --> (Keep FREE) USB Serial & Future Phone OTG RX
+  * D21 (GPIO 21)             --> (Reserved) I2C SDA for 0.96" Rover OLED
+  * D19 (GPIO 19) [LEDC PWM]  --> TB6612FNG PWMA (12V LED Headlight) (+10k pulldown)
+  * D18 (GPIO 18) [LEDC PWM]  --> TB6612FNG PWMB (12V Buzzer) (+10k pulldown)
+  * TX2 (GPIO 17)             --> (Reserved) UART2 for GPS / LoRa / LiDAR
+  * RX2 (GPIO 16)             --> (Reserved) UART2 for GPS / LoRa / LiDAR
+  * D2  (GPIO 2)              --> Onboard Blue Status LED (Do NOT wire externally)
+  * GND                       --> Common Star Ground
+  * 3V3                       --> Logic Power Rail for BTS7960 & TB6612FNG
+
+[AVOIDED PINS (DO NOT USE FOR MOTORS/BUZZER/ADC)]:
+  * GPIO 12 (MTDI): Strapping pin! Pulling HIGH at boot crashes flash voltage.
+  * GPIO 0, 2, 5, 14, 15: Boot strapping / ROM clock glitch pins at power-on.
+  * ADC2 Pins (25, 26, 27, 14, 12, 13, 4, 2, 15): Disabled by ESP32 hardware
+    whenever Wi-Fi / ESP-NOW is turned ON. Never use them for analogRead()!
+
+--------------------------------------------------------------------------------
+3. CRITICAL HARDWARE RULES & MATH CHECKS
+--------------------------------------------------------------------------------
+A. BTS7960 3.3V Logic & Paralleled IS Pins:
+  - Tie BTS7960 VCC, R_EN, and L_EN to ESP32 3.3V (NOT 5.0V!).
+    Reason: 74HC244 buffer V_IH at 5V is 3.5V (>3.3V ESP32 signal). At 3.3V VCC,
+    V_IH is 2.31V, providing a 0.99V noise margin and eliminating chattering.
+  - Joining R_IS + L_IS together on each BTS7960 places the two onboard 1k Ohm
+    resistors in parallel (500 Ohm total).
+    * Output sensitivity becomes 0.0588 V/A (safe up to 56A under 3.3V ADC limit).
+    * Firmware conversion: Amps = (analogReadMilliVolts(pin) / 1000.0f) * 17.0f.
+
+B. Half-Damaged TB6612FNG (12V LED + 12V Buzzer):
+  - Logic Rail: Power TB6612FNG VCC and STBY from 3.3V (NOT 5.0V).
+  - Fixed Direction Pins (NEVER leave floating!):
+    * AIN1 = 3.3V, AIN2 = GND  --> Load A (12V LED): (+) to AO1, (-) to AO2.
+    * BIN2 = 3.3V, BIN1 = GND  --> Load B (12V Buzzer): (+) to BO2, (-) to BO1!
+      (Note reversed polarity when BIN2=HIGH, BIN1=LOW!)
+  - Power Supply ("Heavy Dumping"): Connect VM to 3S LiPo (+12V) with a
+    100uF to 470uF (25V) electrolytic capacitor across VM and GND directly at
+    the TB6612FNG pins. NEVER use a 4S LiPo (16.8V exceeds TB6612FNG 15V max!).
+  - Note: If the "half-damaged" TB6612FNG means one entire H-bridge (A or B) is dead,
+    you only have 1 working channel left. Test both channels on breadboard first!
+    If only 1 channel works, use a cheap 2N2222 / BC547 / MOSFET for the 2nd load.
+================================================================================
+
+--------------------------------------------------------------------------------
+4. VERIFIED ESP32 MAC ADDRESSES & ESP-NOW BASELINE (TESTED WORKING)
+--------------------------------------------------------------------------------
+Both boards have been bench-verified together with 2-way ESP-NOW PING/ACK RTT
+test sketches archived in:
+  * TX Bench Test: user/development/hardware_bench_tests/14_esp32_espnow_latency_test/14a_esp32_espnow_tx_ping/14a_esp32_espnow_tx_ping.ino
+  * RX Bench Test: user/development/hardware_bench_tests/14_esp32_espnow_latency_test/14b_esp32_espnow_rx_pong/14b_esp32_espnow_rx_pong.ino
+
+Verified Hardware MAC Addresses:
+  * TX ESP32 (38-Pin USB Type-C Ground Dongle): { 0x08, 0xF9, 0xE0, 0x9D, 0xF1, 0xC4 } -> 08:F9:E0:9D:F1:C4
+  * RX ESP32 (30-Pin Micro-USB Rover RX):      { 0xB0, 0xCB, 0xD8, 0xCE, 0x10, 0xD4 } -> B0:CB:D8:CE:10:D4
+
+Verified Arduino-ESP32 Core v3.x / ESP-IDF 5.x ESP-NOW API Baseline:
+  * WiFi.mode(WIFI_STA); WiFi.setSleep(false);
+  * esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+  * peerInfo.ifidx = WIFI_IF_STA; peerInfo.channel = 1; peerInfo.encrypt = false;
+  * Callback signature: void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len)
+================================================================================
+
+--------------------------------------------------------------------------------
+5. HARDWARE BENCH VERIFICATION LOG (NOVEMBER 27, 2026)
+--------------------------------------------------------------------------------
+[PASSED 100%] Bench Test 15 (TB6612FNG): Verified by Veer with 30-pin ESP32 and
+multimeter. Both Channel A and Channel B passed all Forward, Reverse, 50% PWM,
+Standby, and Simultaneous tests with zero damaged half-bridges.
+================================================================================
+
+[UPDATE - NOVEMBER 27, 2026 - TB6612FNG RETIRED]
+The TB6612FNG's yellow SMD tantalum capacitor blew out on 12V power-up and has been
+permanently retired. Do NOT use another TB6612FNG for 1-way 12V LED/Buzzer loads.
+Use 2x simple Low-Side Transistor/MOSFET Switches (e.g., TIP122, IRLZ44N, or 2N2222
+for <500mA) driven from GPIO 19 (LED) and GPIO 18 (Buzzer) with 1N4007 flyback diode.
+================================================================================
+
+--------------------------------------------------------------------------------
+6. V4 ZERO-PCB COMPLETE SHOPPING LIST & PROTECTION BOM
+--------------------------------------------------------------------------------
+[MUST BUY NOW — CORE ZERO-PCB & AUX SWITCHES]
+  * 4x TIP122 NPN Darlington Transistors (Use 2, keep 2 spares)
+  * 5x 1N4007 Diodes (Use 1 across 12V Buzzer silver-stripe to +12V; 4 spares)
+  * Resistors (1/4W): 10x 1k Ohm, 10x 10k Ohm, 10x 220 Ohm, 2x 33k Ohm (3S Vbat)
+  * 3x 470uF or 1000uF 25V Electrolytic Capacitors (MUST be 25V+ rated, NOT 16V!)
+  * 2x 40-pin Female Header Strips + 2x 40-pin Male Header Strips (cut to size)
+  * 1x 20A or 30A Inline Fuse Holder + Fuse (Main 3S LiPo fire/short protection)
+  * Heatshrink Tubing (stops bare solder joints from shorting)
+
+[HIGH-RISK EASY-TO-BLOW SPARES]
+  * 1x Extra 5V 3A Buck Converter (LM2596 / UBEC)
+  * (Optional if budget allows) 1x Spare 30-pin ESP32 DevKit V1
+  * (Optional Plug-and-Play Alternative to TIP122) 1x Dual MOSFET Switch Board (D4184/LR7843)
+================================================================================
+
+[POPULAR SHOP SUBSTITUTES IF TIP122 IS OUT OF STOCK]
+  1. TIP120 or TIP121 (Exact twins to TIP122): Same B-C-E pinout, 1k Ohm on Base.
+  2. TIP31C (Very common power NPN, 3A): Same B-C-E pinout, use 220-330 Ohm on Base.
+  3. BD139 (Ultra-popular repair shop NPN, 1.5A): Pinout is E-C-B (flipped!), use 330-470 Ohm on Base.
+  4. IRLZ44N (Logic MOSFET - MUST have the 'L', NOT IRFZ44N): Pinout G-D-S, 220 Ohm on Gate + 10k pulldown.
+  5. 2N2222 / PN2222A (Available everywhere, <400mA loads): Pinout E-B-C, 470-1k Ohm on Base (OK for Buzzer & small LEDs).
+  6. D4184 / AOD4184 Dual MOSFET Switch Board (Plug-and-play module with screw terminals).
+================================================================================
+
+[SIMPLIFIED AUX SWITCH RULE & 1000uF 25V CAPACITOR PLACEMENT]
+  * Minimal Aux Circuit (10k external pulldowns NOT required because TIP122 has internal ~8k Base-Emitter bleed resistors!):
+    - 12V LED:    1x TIP122 + 1x 1k Ohm resistor ONLY.
+    - 12V Buzzer: 1x TIP122 + 1x 1k Ohm resistor + 1x 1N4007 diode across buzzer pins (silver stripe to +12V).
+  * 1000uF 25V Capacitor Placement (3 pcs):
+    - Cap #1 (CRITICAL): Across ESP32 VIN (5V, + long leg) and GND (- grey stripe leg).
+    - Cap #2: Across +12V Aux input (+ long leg) and GND (- grey stripe leg).
+    - Cap #3: Keep as spare (or put across lower-deck 12V power bus).
+================================================================================
+
+--------------------------------------------------------------------------------
+7. ACTUAL SOLDERED ZERO-PCB PINOUT (UPDATED NOVEMBER 29, 2026)
+--------------------------------------------------------------------------------
+Veer physically wired the 30-pin ESP32 Zero PCB with the following verified map
+(ALL future V4 ESP-NOW RX firmware MUST match these exact pins!):
+  * Left Motor RPWM (Fwd)  : GPIO 32
+  * Left Motor LPWM (Rev)  : GPIO 33
+  * Left Motor IS (R+L)    : GPIO 34 (ADC1_CH6)
+  * Right Motor RPWM (Fwd) : GPIO 26
+  * Right Motor LPWM (Rev) : GPIO 25
+  * Right Motor IS (R+L)   : GPIO 35 (ADC1_CH7)
+  * Logic VCC/R_EN/L_EN    : 5.0V from Buck Converter (Note: Monitor for 74HC244
+                             stutter under load; 10 kHz PWM set for safety)
+  * ESP32 Power            : 5.0V Buck -> VIN, Common Star GND
+
+Bench Test Sketch Created:
+  user/development/firmware/05_v4_esp32_drivetrain_bench_test/05_v4_esp32_drivetrain_bench_test.ino
+================================================================================

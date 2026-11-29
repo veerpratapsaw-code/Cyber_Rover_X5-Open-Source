@@ -37,13 +37,18 @@ cyberrover X5/
 │   ├── WHAT_NOT_TO_DO.md             <-- ROOKIE MISTAKES & CHATGPT TRAPS TO AVOID
 │   │
 │   ├── development/                  <-- ACTIVE DEVELOPMENT & BENCH TEST LAB
-│   │   ├── firmware/                 <-- Working firmware (TX, Motor Supervisor, Gateway, Shared)
-│   │   ├── hardware_bench_tests/     <-- 10 isolated peripheral diagnostic test sketches
+│   │   ├── firmware/                 <-- Version 3.0 NRF24 Ground Station Teleop Suite (ACTIVE)
+│   │   │   ├── 01_esp32_nrf24_tx_dongle/   <-- USB Ground Station Dongle firmware
+│   │   │   ├── 02_stm32_nrf24_rover_rx/    <-- Unified Rover Receiver & Motor Supervisor
+│   │   │   ├── 03_pc_cockpit/              <-- 90 Hz Ares Gamepad & Keyboard Cockpit
+│   │   │   ├── 04_wiring_and_pinouts/      <-- Ground Station & Rover wiring guide
+│   │   │   └── LAUNCH_COCKPIT.bat          <-- 1-Click Cockpit Launcher
+│   │   ├── hardware_bench_tests/     <-- 11 isolated peripheral diagnostic test sketches (01 to 11)
 │   │   ├── unit_tests/               <-- Automated host C++ verification suite (289/289 pass)
 │   │   └── scratch/                  <-- Development test scripts & display mockups
 │   │
 │   ├── stable_versions/              <-- PRODUCTION RELEASES WITH COMPLETE WIRING
-│   │   ├── v1_dongle_teleop/         <-- Release v1.0: Laptop USB Dongle Teleop + Cockpit
+│   │   ├── v1_espnow_dongle_teleop/  <-- Release v1.0: Laptop USB Dongle Teleop (ESP-NOW)
 │   │   │   ├── firmware/             <-- Verified snapshots of TX Dongle, S3 Bridge, Motor MCU
 │   │   │   ├── pc_cockpit/           <-- Python ground station controller
 │   │   │   └── wiring/               <-- 3-MCU pin-to-pin wiring blueprint
@@ -51,7 +56,7 @@ cyberrover X5/
 │   │   └── v2_handheld_remote_teleop/<-- Release v2.0: Custom Handheld Transmitter Teleop
 │   │       ├── firmware/             <-- 01_remote_tx, 02_gateway, 03_rover_bridge, 04_motor_mcu
 │   │       ├── wiring/               <-- Handheld TX and Rover chassis wiring matrices
-│   │       └── README.md             <-- 3-step flashing instructions
+│   │       └── README.md             <-- System flashing instructions
 │   │
 │   ├── media/                        <-- VISUAL ASSETS & FIELD TEST DOCUMENTATION
 │   │   ├── photos/
@@ -86,8 +91,22 @@ cyberrover X5/
 
 ---
 
-## 🚀 3-STEP QUICK FLASH GUIDE
+## 🚀 QUICK FLASH & DEPLOYMENT GUIDE
 
+### 🌟 Version 3.0 (CURRENT ACTIVE VERSION: USB Ground Station + STM32 Rover)
+1. **USB Ground Station Dongle (Transmitter):**
+   * Connect boxed ESP32 USB Dongle to Laptop.
+   * Open `user/development/firmware/01_esp32_nrf24_tx_dongle/01_esp32_nrf24_tx_dongle.ino` in Arduino IDE and upload to ESP32 DevKit (COM3).
+2. **Rover Chassis (Single-MCU Receiver & Powertrain):**
+   * Connect Rover STM32 Blue Pill to ST-Link or USB-UART.
+   * Open `user/development/firmware/02_stm32_nrf24_rover_rx/02_stm32_nrf24_rover_rx.ino` and upload to STM32F103C8.
+3. **Launch Cockpit & Drive:**
+   * Double-click `LAUNCH_V3_COCKPIT.bat` in the repository root (or run `python user/development/firmware/03_pc_cockpit/pc_ground_station_cockpit.py`).
+   * Plug in Cosmic Byte Ares gamepad (or drive using WASD keys on laptop keyboard)!
+
+---
+
+### 🕹️ Version 2.0 (Handheld Wooden Remote Controller Archive)
 1. **Remote Transmitter:**
    * Flash `user/stable_versions/v2_handheld_remote_teleop/firmware/01_remote_tx_stm32` to the STM32 Blue Pill.
    * Flash `user/stable_versions/v2_handheld_remote_teleop/firmware/02_remote_gateway_esp32` to the ESP32 DevKit.
