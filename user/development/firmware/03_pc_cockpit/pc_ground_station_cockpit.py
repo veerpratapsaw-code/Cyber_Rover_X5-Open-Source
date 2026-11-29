@@ -1,22 +1,19 @@
 """
 ================================================================================
-CYBERROVER X5 — VERSION 4.2: DUAL-INPUT 90 Hz PC COCKPIT (ARES + KEYBOARD)
+CYBERROVER X5 — VERSION 4.4: ZERO-LATENCY DIRECT-PATH PC COCKPIT
 ================================================================================
 Lead Architect : Veer Pratap Saw (Veer) | Class 10 Student, Katras / Ramgarh
 Target Platform: Windows 10 / 11 Laptop or PC (Python 3, Zero Extra Installs)
-Subsystem      : Simultaneous Cosmic Byte Ares Tri-Mode (XInput) + Keyboard
 
-FEATURES:
-  1. Simultaneous Dual Control: Drive seamlessly from BOTH Cosmic Byte Ares
-     Tri-Mode gamepad AND Laptop Keyboard (WASD) at the same time!
-  2. Automatic Hot-Plug Detection: Built-in Windows xinput1_4.dll scanning.
-     Plug/turn ON Ares anytime -> Proportional analog driving activates.
-     Disconnect/turn OFF Ares -> Seamlessly falls back to Keyboard with 0 errors.
-  3. 3 Gamepad Driving Styles Built-In Automatically:
-     - Triggers + Stick : [RT] Gas, [LT] Reverse, [Left/Right Stick] Steer
-     - 1-Stick Arcade   : [Left Stick] Up/Down/Left/Right
-     - RC Dual-Stick    : [Left Stick Y] Throttle + [Right Stick X] Steer
-     - [LB]/[RB] Gears 1-9 | [A] Turbo Sprint | [B] Instant Brake | [D-Pad] Step
+V4.4 DIRECT-PATH ZERO-LATENCY ARCHITECTURE:
+  1. Dedicated 200 Hz + Instant-Change Control Thread (ZERO HUD/print blocking,
+     ZERO XInputSetState rumble USB/2.4GHz stalls, ZERO keyboard release latch).
+  2. 921600 Baud Direct USB Serial (8x faster than 115200) -> 0ms ESP-NOW TX.
+  3. Isolated Background RX Telemetry & HUD Threads (thread-safe telemetry & RTT).
+  4. Precision Differential Steering (5% Deadzone):
+     - Forward/Reverse + Steer X%: Outer wheel keeps 100% throttle, Inner wheel
+       slows by exact X% (e.g., 10% Left -> Left wheel slows 10% while held).
+     - Throttle: RT/LT Triggers OR Left Stick Y (LY) | Steer: RX ONLY (LX/RY OFF).
 ================================================================================
 """
 
@@ -24,17 +21,17 @@ import sys
 import time
 import os
 import ctypes
+import threading
 
 try:
     import serial
     import serial.tools.list_ports
 except ImportError:
-    print("\n[ERROR] 'pyserial' library not found!")
-    print("Run this command in terminal: pip install pyserial\n")
+    print("\n[ERROR] 'pyserial' library not found! Run: pip install pyserial\n")
     sys.exit(1)
 
 if os.name != 'nt':
-    print("\n[ERROR] This PC Cockpit requires Windows for zero-lag ctypes & XInput polling.")
+    print("\n[ERROR] Windows required for ctypes key polling & XInput.")
     sys.exit(1)
 
 user32 = ctypes.windll.user32
@@ -46,8 +43,16 @@ try:
 except Exception:
     winmm = None
 
+# Boost Windows process priority slightly for sub-millisecond timing stability
+try:
+    kernel32 = ctypes.windll.kernel32
+    ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+    kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS)
+except Exception:
+    pass
+
 # ==============================================================================
-# NATIVE WINDOWS XINPUT ENGINE (COSMIC BYTE ARES TRI-MODE — ZERO PIP INSTALLS!)
+# NATIVE WINDOWS XINPUT ENGINE (PURE FAST INPUT READ — ZERO RUMBLE STALLS)
 # ==============================================================================
 class XINPUT_GAMEPAD(ctypes.Structure):
     _fields_ = [
@@ -81,6 +86,8 @@ XINPUT_DPAD_UP    = 0x0001
 XINPUT_DPAD_DOWN  = 0x0002
 XINPUT_DPAD_LEFT  = 0x0004
 XINPUT_DPAD_RIGHT = 0x0008
+XINPUT_START      = 0x0010
+XINPUT_BACK       = 0x0020
 XINPUT_LB         = 0x0100
 XINPUT_RB         = 0x0200
 XINPUT_A          = 0x1000
@@ -88,63 +95,48 @@ XINPUT_B          = 0x2000
 XINPUT_X          = 0x4000
 XINPUT_Y          = 0x8000
 
-def normalize_axis(raw_val, deadzone=0.15):
-    """Map signed 16-bit stick [-32768..32767] to [-1.0..+1.0] with deadzone."""
+STICK_DEADZONE   = 0.05   # Exact 5% stick deadzone
+TRIGGER_DEADZONE = 13     # ~5% trigger deadzone (13 / 255)
+
+def normalize_axis(raw_val, deadzone=STICK_DEADZONE):
     norm = max(-1.0, min(1.0, raw_val / 32767.0))
     if abs(norm) <= deadzone:
         return 0.0
-    sign = 1.0 if norm > 0 else -1.0
-    return sign * ((abs(norm) - deadzone) / (1.0 - deadzone))
+    return norm
 
-def normalize_trigger(raw_val, deadzone=15):
-    """Map unsigned 8-bit trigger [0..255] to [0.0..1.0]."""
+def normalize_trigger(raw_val, deadzone=TRIGGER_DEADZONE):
     if raw_val <= deadzone:
         return 0.0
-    return min(1.0, (raw_val - deadzone) / (255.0 - deadzone))
+    return min(1.0, raw_val / 255.0)
 
 def scale_to_motor_pwm(mag, max_pwm):
-    """Map [0.0..1.0] smoothly to [48..max_pwm] overcoming Johnson stiction."""
     if mag <= 0.01:
         return 0
     min_run = min(48, max_pwm)
     return int(round(min_run + mag * (max_pwm - min_run)))
 
-# Virtual-Key Codes for Windows Keyboard
-VK_SPACE    = 0x20
-VK_LEFT     = 0x25
-VK_UP       = 0x26
-VK_RIGHT    = 0x27
-VK_DOWN     = 0x28
-VK_ESCAPE   = 0x1B
-
-VK_0        = 0x30
-VK_1        = 0x31
-VK_9        = 0x39
-
-VK_NUMPAD1  = 0x61
-VK_NUMPAD2  = 0x62
-VK_NUMPAD3  = 0x63
-VK_NUMPAD4  = 0x64
-VK_NUMPAD6  = 0x66
-VK_NUMPAD7  = 0x67
-VK_NUMPAD8  = 0x68
-VK_NUMPAD9  = 0x69
-
-VK_A        = 0x41
-VK_C        = 0x43
-VK_D        = 0x44
-VK_E        = 0x45
-VK_H        = 0x48
-VK_L        = 0x4C
-VK_Q        = 0x51
-VK_S        = 0x53
-VK_W        = 0x57
-VK_Z        = 0x5A
+# Virtual Key Codes
+VK_SPACE  = 0x20
+VK_ESCAPE = 0x1B
+VK_0      = 0x30
+VK_A      = 0x41
+VK_C      = 0x43
+VK_D      = 0x44
+VK_E      = 0x45
+VK_H      = 0x48
+VK_K      = 0x4B
+VK_L      = 0x4C
+VK_P      = 0x50
+VK_Q      = 0x51
+VK_R      = 0x52
+VK_S      = 0x53
+VK_W      = 0x57
+VK_Z      = 0x5A
 
 def is_key_down(vk_code):
     return bool(user32.GetAsyncKeyState(vk_code) & 0x8000)
 
-# Command IDs
+# Command & Mode Tables
 CMD_STOP        = 0
 CMD_FORWARD     = 1
 CMD_BACKWARD    = 2
@@ -154,45 +146,48 @@ CMD_LEFT_FRONT  = 5
 CMD_RIGHT_FRONT = 6
 CMD_LEFT_BACK   = 7
 CMD_RIGHT_BACK  = 8
-CMD_ANALOG      = 9  # Proportional Dual-Stick / Trigger Drive (Ares)
+CMD_ANALOG      = 9
 
 CMD_DISPLAY_MAP = {
-    CMD_STOP:        ('■ STOPPED      ', 'Dead-Man Safety Active'),
-    CMD_FORWARD:     ('▲ FORWARD DRIVE', '[W / D-Pad] Moving Ahead'),
-    CMD_BACKWARD:    ('▼ REVERSE DRIVE', '[S / D-Pad] Backing Up'),
-    CMD_PIVOT_LEFT:  ('↺ LEFT PIVOT   ', '[A / D-Pad] Spin CCW'),
-    CMD_PIVOT_RIGHT: ('↻ RIGHT PIVOT  ', '[D / D-Pad] Spin CW'),
-    CMD_LEFT_FRONT:  ('↖ FRONT LEFT   ', '[W+A / Q] Curve Front Left'),
-    CMD_RIGHT_FRONT: ('↗ FRONT RIGHT  ', '[W+D / E] Curve Front Right'),
-    CMD_LEFT_BACK:   ('↙ BACK LEFT    ', '[S+A / Z] Curve Back Left'),
-    CMD_RIGHT_BACK:  ('↘ BACK RIGHT   ', '[S+D / C] Curve Back Right'),
-    CMD_ANALOG:      ('◈ ARES ANALOG  ', 'Proportional Stick / Trigger')
+    CMD_STOP:        ('■ STOPPED     ', 'Dead-Man Active'),
+    CMD_FORWARD:     ('▲ FORWARD     ', '[W] Straight'),
+    CMD_BACKWARD:    ('▼ REVERSE     ', '[S] Backing Up'),
+    CMD_PIVOT_LEFT:  ('↺ PIVOT LEFT  ', '[A] Spin CCW'),
+    CMD_PIVOT_RIGHT: ('↻ PIVOT RIGHT ', '[D] Spin CW'),
+    CMD_LEFT_FRONT:  ('↖ FRONT LEFT  ', '[W+A / Q]'),
+    CMD_RIGHT_FRONT: ('↗ FRONT RIGHT ', '[W+D / E]'),
+    CMD_LEFT_BACK:   ('↙ BACK LEFT   ', '[S+A / Z]'),
+    CMD_RIGHT_BACK:  ('↘ BACK RIGHT  ', '[S+D / C]'),
+    CMD_ANALOG:      ('◈ ARES DIRECT ', 'Direct Proportional')
 }
+
+LIGHT_MODES = ["OFF", "LOW BEAM (35%)", "HIGH BEAM (100%)", "FAST STROBE", "POLICE FLASH", "BREATH PULSE"]
+HORN_TYPES  = ["DEFAULT HORN", "POLICE SIREN", "HI-LO SIREN", "TRIPLE CHIRP", "SHOW MELODY"]
 
 GEARS = {
-    1: {'pwm': 70,  'speed_kmh': 3.11, 'desc': 'Tactical Crawl'},
-    2: {'pwm': 90,  'speed_kmh': 4.00, 'desc': 'Indoor Creep'},
-    3: {'pwm': 115, 'speed_kmh': 5.11, 'desc': 'Slow Patrol'},
-    4: {'pwm': 140, 'speed_kmh': 6.22, 'desc': 'Standard Drive'},
-    5: {'pwm': 165, 'speed_kmh': 7.33, 'desc': 'Comfort Cruise'},
-    6: {'pwm': 190, 'speed_kmh': 8.44, 'desc': 'Fast Transit'},
-    7: {'pwm': 215, 'speed_kmh': 9.55, 'desc': 'High Speed'},
-    8: {'pwm': 235, 'speed_kmh': 10.44, 'desc': 'Overdrive'},
-    9: {'pwm': 255, 'speed_kmh': 11.31, 'desc': 'Max Sprint / Turbo'}
+    1: {'pwm': 70,  'speed_kmh': 3.11, 'desc': 'Crawl'},
+    2: {'pwm': 90,  'speed_kmh': 4.00, 'desc': 'Creep'},
+    3: {'pwm': 115, 'speed_kmh': 5.11, 'desc': 'Patrol'},
+    4: {'pwm': 140, 'speed_kmh': 6.22, 'desc': 'City'},
+    5: {'pwm': 165, 'speed_kmh': 7.33, 'desc': 'Cruise'},
+    6: {'pwm': 190, 'speed_kmh': 8.44, 'desc': 'Transit'},
+    7: {'pwm': 215, 'speed_kmh': 9.55, 'desc': 'Fast'},
+    8: {'pwm': 235, 'speed_kmh': 10.44, 'desc': 'Sport'},
+    9: {'pwm': 255, 'speed_kmh': 11.31, 'desc': 'Max Sprint'}
 }
 
-TARGET_HZ = 90
-TX_INTERVAL_SEC = 1.0 / TARGET_HZ
+SERIAL_BAUD      = 921600
+TX_HEARTBEAT_SEC = 0.005   # 200 Hz base keepalive rate
+TX_MIN_GAP_SEC   = 0.002   # Instant transmit on any input change (max 500 Hz burst)
 
 def find_serial_ports():
     return [p.device for p in serial.tools.list_ports.comports()]
 
 def main():
     os.system('cls')
-    print("=" * 76)
-    print("  CYBERROVER X5 — VERSION 4.2: DUAL-INPUT 90 Hz COCKPIT (ARES + KEYBOARD) ")
-    print("  Lead Architect : Veer Pratap Saw | Katras / Ramgarh, Jharkhand          ")
-    print("=" * 76)
+    print("=" * 78)
+    print("  CYBERROVER X5 — V4.4 ZERO-LATENCY DIRECT COCKPIT (921600 BAUD + 5% DZ) ")
+    print("=" * 78)
 
     ports = find_serial_ports()
     if not ports:
@@ -217,10 +212,9 @@ def main():
             choice = 0
 
     port_name = ports[choice]
-    print(f"\n>>> Opening {port_name} at 115200 baud...")
     try:
-        ser = serial.Serial(port_name, 115200, timeout=0)
-        time.sleep(1.0)
+        ser = serial.Serial(port_name, SERIAL_BAUD, timeout=0, write_timeout=0)
+        time.sleep(0.6)
     except Exception as e:
         print(f"\n[ERROR] Could not open {port_name}: {e}")
         print("Close Arduino IDE Serial Monitor if it is holding the port open!")
@@ -230,251 +224,406 @@ def main():
         sys.exit(1)
 
     ser.reset_input_buffer()
+    ser.reset_output_buffer()
 
-    current_gear = 5
-    active_cmd_id = CMD_STOP
-    active_source = "IDLE"
-    turbo_active = False
-    link_status = "INITIALIZING"
-    total_acks = 0
-    total_sent = 0
-    rover_battery = "12.4V"
-    telemetry_l_pwm = 0
-    telemetry_r_pwm = 0
-    telemetry_l_current = 0.0
-    telemetry_r_current = 0.0
-    last_ack_time = 0
+    # Shared State Snapshot (lockless GIL reads for background RX/HUD threads)
+    seq_send_ts = [0.0] * 256
+    state = {
+        "current_gear": 5,
+        "light_mode": 0,
+        "horn_type": 0,
+        "active_horn_id": 0,
+        "police_pursuit": False,
+        "rev_beep_en": True,
+        "active_cmd_id": CMD_STOP,
+        "active_source": "IDLE",
+        "turbo_active": False,
+        "horn_active": False,
+        "ares_connected": False,
+        "ares_slot": 0,
+        "ares_left_cmd_pwm": 0,
+        "ares_right_cmd_pwm": 0,
+        "total_sent": 0,
+        "link_status": "SEARCHING",
+        "total_acks": 0,
+        "rover_battery": "12.40V",
+        "telemetry_l_pwm": 0,
+        "telemetry_r_pwm": 0,
+        "telemetry_l_current": 0.0,
+        "telemetry_r_current": 0.0,
+        "rover_flags": 0,
+        "last_ack_time": 0.0,
+        "rtt_avg_ms": 0.0,
+        "rtt_min_ms": 999.0,
+        "rtt_max_ms": 0.0,
+    }
 
-    # Gamepad tracking
-    ares_connected = False
-    ares_slot = 0
-    last_ares_scan = 0
-    prev_lb = False
-    prev_rb = False
-    prev_y  = False
-    prev_l_key = False
-    led_on = False
-    horn_on = False
-    ares_left_cmd_pwm = 0
-    ares_right_cmd_pwm = 0
-    x_state = XINPUT_STATE()
+    stop_event = threading.Event()
 
-    last_hud_render = 0
-    last_serial_tx = 0
-    rx_buffer = ""
+    # --- Thread 1: Isolated Serial RX Telemetry & True RTT Reader ---
+    def rx_worker():
+        rx_buffer = ""
+        while not stop_event.is_set():
+            try:
+                n = ser.in_waiting
+                if n > 0:
+                    now_p = time.perf_counter()
+                    raw_data = ser.read(n).decode('utf-8', errors='ignore')
+                    rx_buffer += raw_data
+                    while '\n' in rx_buffer:
+                        line, rx_buffer = rx_buffer.split('\n', 1)
+                        line = line.strip()
+                        if line.startswith("STAT:"):
+                            for p in line[5:].split(','):
+                                if p == "ACK_OK":
+                                    state["link_status"] = "ACK_OK"
+                                    state["last_ack_time"] = now_p
+                                elif p == "NO_ACK":
+                                    if now_p - state["last_ack_time"] > 0.6:
+                                        state["link_status"] = "NO_ACK"
+                                elif p.startswith("SEQ:"):
+                                    try:
+                                        echo_seq = int(p[4:]) & 0xFF
+                                        sent_t = seq_send_ts[echo_seq]
+                                        if sent_t > 0.0:
+                                            rtt_sample = (now_p - sent_t) * 1000.0
+                                            if 0.1 <= rtt_sample <= 400.0:
+                                                prev = state["rtt_avg_ms"]
+                                                state["rtt_avg_ms"] = rtt_sample if prev == 0.0 else (prev * 0.85 + rtt_sample * 0.15)
+                                                if rtt_sample < state["rtt_min_ms"]:
+                                                    state["rtt_min_ms"] = rtt_sample
+                                                if rtt_sample > state["rtt_max_ms"]:
+                                                    state["rtt_max_ms"] = rtt_sample
+                                            seq_send_ts[echo_seq] = 0.0
+                                    except Exception:
+                                        pass
+                                elif p.startswith("BAT:"):
+                                    state["rover_battery"] = p[4:]
+                                elif p.startswith("ACKS:"):
+                                    try: state["total_acks"] = int(p.split(':')[1])
+                                    except Exception: pass
+                                elif p.startswith("ML:"):
+                                    try: state["telemetry_l_pwm"] = int(p.split(':')[1])
+                                    except Exception: pass
+                                elif p.startswith("MR:"):
+                                    try: state["telemetry_r_pwm"] = int(p.split(':')[1])
+                                    except Exception: pass
+                                elif p.startswith("IL:"):
+                                    try:
+                                        val = p[3:]
+                                        if val.endswith('A'): val = val[:-1]
+                                        state["telemetry_l_current"] = float(val)
+                                    except Exception: pass
+                                elif p.startswith("IR:"):
+                                    try:
+                                        val = p[3:]
+                                        if val.endswith('A'): val = val[:-1]
+                                        state["telemetry_r_current"] = float(val)
+                                    except Exception: pass
+                                elif p.startswith("RF:"):
+                                    try: state["rover_flags"] = int(p[3:])
+                                    except Exception: pass
+                else:
+                    time.sleep(0.002)
+            except Exception:
+                time.sleep(0.005)
 
-    last_w_time = 0
-    last_s_time = 0
-    last_a_time = 0
-    last_d_time = 0
+    # --- Thread 2: Isolated Single-Flush ANSI HUD Renderer (~12 Hz) ---
+    def hud_worker():
+        while not stop_event.is_set():
+            g = state["current_gear"]
+            gear_info = GEARS[g]
+            cmd_id = state["active_cmd_id"]
+            if cmd_id == CMD_ANALOG:
+                peak_pwm = max(abs(state["ares_left_cmd_pwm"]), abs(state["ares_right_cmd_pwm"]))
+                actual_kmh = (peak_pwm / 255.0) * 11.31
+            else:
+                actual_kmh = 11.31 if state["turbo_active"] else (0.00 if cmd_id == CMD_STOP else gear_info['speed_kmh'])
 
-    def render_hud(gear, turbo, cmd_id, src, status, acks, sent, bat, ml, mr, il, ir, gp_ok, gp_slot, al, ar, led_state, horn_state):
-        gear_info = GEARS[gear]
-        if cmd_id == CMD_ANALOG:
-            peak_pwm = max(abs(al), abs(ar))
-            actual_kmh = (peak_pwm / 255.0) * 11.31
-        else:
-            actual_kmh = 11.31 if turbo else (0.00 if cmd_id == CMD_STOP else gear_info['speed_kmh'])
+            cmd_display, cmd_sub = CMD_DISPLAY_MAP.get(cmd_id, ('IDLE', ''))
+            is_online = (state["link_status"] == "ACK_OK" and state["total_acks"] > 0)
+            rtt_avg = state["rtt_avg_ms"]
+            rtt_min = state["rtt_min_ms"] if state["rtt_min_ms"] < 900.0 else 0.0
+            rtt_max = state["rtt_max_ms"]
+            link_str = f"ONLINE ({rtt_avg:4.1f} ms RTT)" if is_online else "SEARCHING / NO ACK"
+            lat_str  = f"RTT Avg:{rtt_avg:4.1f}ms  Min:{rtt_min:4.1f}ms  Max:{rtt_max:4.1f}ms  (Direct Path)"
+            ares_str = f"CONNECTED [Slot {state['ares_slot']} | 5% DZ | Proportional Inner Turn]" if state["ares_connected"] else "DISCONNECTED (Keyboard Mode)"
 
-        cmd_display, cmd_sub = CMD_DISPLAY_MAP.get(cmd_id, ('IDLE', ''))
+            tl = state["telemetry_l_current"]
+            tr = state["telemetry_r_current"]
+            total_current = tl + tr
+            filled_bars = int(min(20, max(0, (total_current / 15.0) * 20)))
+            load_bar = "█" * filled_bars + "░" * (20 - filled_bars)
 
-        if status == "ACK_OK" and acks > 0:
-            link_str = "ONLINE (SOLID 20Hz)"
-            sig_bar  = "ESP-NOW Ch 1 [★ SOLID LINK]"
-        else:
-            link_str = "SEARCHING / NO ACK"
-            sig_bar  = "WAITING FOR ROVER..."
+            lgt_str = "POLICE PURSUIT!" if state["police_pursuit"] else LIGHT_MODES[state["light_mode"]]
+            hrn_str = HORN_TYPES[state["active_horn_id"]] + (" [ON]" if (state["horn_active"] or state["police_pursuit"]) else "")
+            rb_str  = "ON" if state["rev_beep_en"] else "OFF"
+            hl_warn = " [HIGH LOAD!]" if (state["rover_flags"] & 0x01) else ""
 
-        ares_str = f"CONNECTED (Slot {gp_slot}) [Stick/Trigger Ready]" if gp_ok else "NOT CONNECTED (Using Keyboard Fallback)"
-        aux_str  = f"LED: {'ON ' if led_state else 'OFF'} | HORN: {'BEEPING!' if horn_state else 'SILENT  '}"
-
-        total_current = il + ir
-        filled_bars = int(min(20, max(0, (total_current / 15.0) * 20)))
-        load_bar = "█" * filled_bars + "░" * (20 - filled_bars)
-
-        print("\033[H", end="")
-        print("=" * 76 + "\033[K")
-        print(f"  CYBERROVER X5 — V4.2 ESP-NOW COCKPIT ({TARGET_HZ} Hz | ARES + KEYBOARD)      \033[K")
-        print("=" * 76 + "\033[K")
-        print(f"  RADIO LINK       : {sig_bar:<28} STATUS: {link_str:<19}\033[K")
-        print(f"  ARES TRI-MODE    : {ares_str:<55}\033[K")
-        print(f"  ROVER BATTERY    : {bat:<26} TOTAL CURRENT: {total_current:5.2f} A\033[K")
-        print(f"  CURRENT LOAD     : [{load_bar}] {total_current:4.1f}A / 15.0A MAX\033[K")
-        print(f"  BTS7960 TELEMETRY: LEFT: {ml:+4d} PWM ({il:4.2f} A) | RIGHT: {mr:+4d} PWM ({ir:4.2f} A)\033[K")
-        print("-" * 76 + "\033[K")
-        print(f"  ACTIVE GEAR      : [{gear}/9] {gear_info['desc']:<15} MAX PWM: {gear_info['pwm']}/255\033[K")
-        turbo_str = ">>> ACTIVE! (100% SPRINT) <<<" if turbo else "OFF (SPACE / ARES [A] Turbo)"
-        print(f"  TURBO & AUX      : {turbo_str:<29} | {aux_str}\033[K")
-        print(f"  DRIVETRAIN STATE : {cmd_display:<18} [{src:<8}] {cmd_sub:<22}\033[K")
-        print("-" * 76 + "\033[K")
-        print("  ARES     : [RT/LT/Stick] Drive | [LB/RB] Gear | [A] Turbo [B] Brake         \033[K")
-        print("             [Y] Lights Toggle   | [X] Horn     | [D-Pad] Step Drive        \033[K")
-        print("  KEYBOARD : [WASD] Drive | [Q/E/Z/C] Turns | [L] Lights [H] Horn | [ESC] Exit\033[K")
-        print("=" * 76 + "\033[K")
-        print(f"  Dongle: {port_name} | Sent = {sent} | ACKs = {acks} | Est: {actual_kmh:5.2f} km/h\033[K")
+            buf = (
+                "\033[H"
+                + "=" * 78 + "\033[K\n"
+                + "  CYBERROVER X5 — V4.4 ZERO-LATENCY DIRECT COCKPIT (921600 BAUD | 200+ Hz)\033[K\n"
+                + "=" * 78 + "\033[K\n"
+                + f"  RADIO LINK    : ESP-NOW Ch 1                STATUS : {link_str:<23}\033[K\n"
+                + f"  END-TO-END LAG: {lat_str:<60}\033[K\n"
+                + f"  ARES GAMEPAD  : {ares_str:<60}\033[K\n"
+                + f"  ROVER BATTERY : {state['rover_battery']:<18}          TOTAL CURRENT: {total_current:5.2f} A{hl_warn}\033[K\n"
+                + f"  CURRENT LOAD  : [{load_bar}] {total_current:4.1f}A / 15.0A MAX\033[K\n"
+                + f"  MOTORS        : L: {state['telemetry_l_pwm']:+4d} PWM ({tl:4.2f} A)  |  R: {state['telemetry_r_pwm']:+4d} PWM ({tr:4.2f} A)\033[K\n"
+                + "-" * 78 + "\033[K\n"
+                + f"  GEAR / SPEED  : [{g}/9] {gear_info['desc']:<10} (Max {gear_info['pwm']:3d}) | EST: {actual_kmh:5.2f} km/h | TURBO: {'ON!' if state['turbo_active'] else 'OFF'}\033[K\n"
+                + f"  LIGHTS & AUDIO: LED: {lgt_str:<16} | HORN: {hrn_str:<19} | REV-BEEP: {rb_str}\033[K\n"
+                + f"  DRIVE STATE   : {cmd_display:<15} [{state['active_source']:<8}] L:{state['ares_left_cmd_pwm']:+4d} R:{state['ares_right_cmd_pwm']:+4d}\033[K\n"
+                + "-" * 78 + "\033[K\n"
+                + "  ARES    : [RT/LT or LY] Throttle | [RX] Steer 5% DZ (10% turn = 10% inner) \033[K\n"
+                + "            [A] Turbo | [B] Brake | [LB/RB] Gear | [X/X+DPad] | [Y/Y+DPad]    \033[K\n"
+                + "            [Start] RevBeep | [Back] Police Pursuit                           \033[K\n"
+                + "  KEYBD   : [WASD]+[Q/E/Z/C] Drive | [1-9] Gear | [SPACE] Turbo | [ESC] Exit  \033[K\n"
+                + "            [L] Lights | [H] Horn | [K] Siren | [P] Police | [R] RevBeep      \033[K\n"
+                + "=" * 78 + "\033[K\n"
+                + f"  Port: {port_name} @ {SERIAL_BAUD} | Sent: {state['total_sent']} | ACKs: {state['total_acks']}   \033[K\n"
+            )
+            try:
+                sys.stdout.write(buf)
+                sys.stdout.flush()
+            except Exception:
+                pass
+            time.sleep(0.08)
 
     os.system('cls')
-    print("\n" * 19)
+    print("\n" * 21)
+
+    rx_thread = threading.Thread(target=rx_worker, daemon=True)
+    hud_thread = threading.Thread(target=hud_worker, daemon=True)
+    rx_thread.start()
+    hud_thread.start()
+
+    # Main Direct-Path Control Loop State
+    pc_seq = 0
+    last_serial_tx = 0.0
+    last_payload = None
+    ares_connected = False
+    ares_slot = 0
+    last_ares_scan = 0.0
+    prev_lb = prev_rb = prev_y = prev_du = prev_dd = prev_dl = prev_dr = prev_start = prev_back = False
+    y_combo_used = False
+    prev_l_key = prev_k_key = prev_p_key = prev_r_key = False
+    x_state = XINPUT_STATE()
 
     try:
         while True:
-            now = time.time()
+            perf_now = time.perf_counter()
 
             if is_key_down(VK_ESCAPE):
-                ser.write(bytes([0xAA, CMD_STOP, 0, current_gear, 0, 0x55]))
+                ser.write(bytes([0xAA, CMD_STOP, 0, state["current_gear"], 0, 0, pc_seq, 0x55]))
+                stop_event.set()
                 print("\n\n>>> ESC Pressed. Exiting safely...")
                 ser.close()
                 if winmm: winmm.timeEndPeriod(1)
                 return
 
-            # 1. Poll Keyboard Gears (1-9)
+            # 1. Keyboard Gears & Single-Tap Function Toggles
             for g in range(1, 10):
-                if is_key_down(VK_0 + g) or is_key_down(VK_NUMPAD1 + (g - 1)):
-                    current_gear = g
+                if is_key_down(VK_0 + g):
+                    state["current_gear"] = g
                     break
 
+            l_now = is_key_down(VK_L)
+            if l_now and not prev_l_key:
+                state["police_pursuit"] = False
+                state["light_mode"] = (state["light_mode"] + 1) % len(LIGHT_MODES)
+            prev_l_key = l_now
+
+            k_now = is_key_down(VK_K)
+            if k_now and not prev_k_key:
+                state["horn_type"] = (state["horn_type"] + 1) % len(HORN_TYPES)
+            prev_k_key = k_now
+
+            p_now = is_key_down(VK_P)
+            if p_now and not prev_p_key:
+                state["police_pursuit"] = not state["police_pursuit"]
+            prev_p_key = p_now
+
+            r_now = is_key_down(VK_R)
+            if r_now and not prev_r_key:
+                state["rev_beep_en"] = not state["rev_beep_en"]
+            prev_r_key = r_now
+
             kbd_turbo = is_key_down(VK_SPACE)
-            l_key_now = is_key_down(VK_L)
-            if l_key_now and not prev_l_key:
-                led_on = not led_on
-            prev_l_key = l_key_now
-            kbd_horn = is_key_down(VK_H)
+            kbd_horn  = is_key_down(VK_H)
 
-            # 2. Poll Keyboard Motion
-            q_down = is_key_down(VK_Q) or is_key_down(VK_NUMPAD7)
-            e_down = is_key_down(VK_E) or is_key_down(VK_NUMPAD9)
-            z_down = is_key_down(VK_Z) or is_key_down(VK_NUMPAD1)
-            c_down = is_key_down(VK_C) or is_key_down(VK_NUMPAD3)
-
-            w_down = is_key_down(VK_W) or is_key_down(VK_UP) or is_key_down(VK_NUMPAD8)
-            s_down = is_key_down(VK_S) or is_key_down(VK_DOWN) or is_key_down(VK_NUMPAD2)
-            a_down = is_key_down(VK_A) or is_key_down(VK_LEFT) or is_key_down(VK_NUMPAD4)
-            d_down = is_key_down(VK_D) or is_key_down(VK_RIGHT) or is_key_down(VK_NUMPAD6)
-
-            if w_down: last_w_time = now
-            if s_down: last_s_time = now
-            if a_down: last_a_time = now
-            if d_down: last_d_time = now
+            # 2. Direct Keyboard Motion (ZERO artificial release delay!)
+            q_down = is_key_down(VK_Q)
+            e_down = is_key_down(VK_E)
+            z_down = is_key_down(VK_Z)
+            c_down = is_key_down(VK_C)
+            w_down = is_key_down(VK_W)
+            s_down = is_key_down(VK_S)
+            a_down = is_key_down(VK_A)
+            d_down = is_key_down(VK_D)
 
             if (w_down and s_down) or (a_down and d_down):
                 kbd_cmd = CMD_STOP
-            else:
-                w_held = w_down or ((now - last_w_time) < 0.045 and not s_down)
-                s_held = s_down or ((now - last_s_time) < 0.045 and not w_down)
-                a_held = a_down or ((now - last_a_time) < 0.045 and not d_down)
-                d_held = d_down or ((now - last_d_time) < 0.045 and not a_down)
+            elif (w_down and d_down) or e_down: kbd_cmd = CMD_RIGHT_FRONT
+            elif (w_down and a_down) or q_down: kbd_cmd = CMD_LEFT_FRONT
+            elif (s_down and d_down) or c_down: kbd_cmd = CMD_RIGHT_BACK
+            elif (s_down and a_down) or z_down: kbd_cmd = CMD_LEFT_BACK
+            elif w_down:                        kbd_cmd = CMD_FORWARD
+            elif s_down:                        kbd_cmd = CMD_BACKWARD
+            elif a_down:                        kbd_cmd = CMD_PIVOT_LEFT
+            elif d_down:                        kbd_cmd = CMD_PIVOT_RIGHT
+            else:                               kbd_cmd = CMD_STOP
 
-                if (w_held and d_held) or e_down:   kbd_cmd = CMD_RIGHT_FRONT
-                elif (w_held and a_held) or q_down: kbd_cmd = CMD_LEFT_FRONT
-                elif (s_held and d_held) or c_down: kbd_cmd = CMD_RIGHT_BACK
-                elif (s_held and a_held) or z_down: kbd_cmd = CMD_LEFT_BACK
-                elif w_down:                        kbd_cmd = CMD_FORWARD
-                elif s_down:                        kbd_cmd = CMD_BACKWARD
-                elif a_down:                        kbd_cmd = CMD_PIVOT_LEFT
-                elif d_down:                        kbd_cmd = CMD_PIVOT_RIGHT
-                else:                               kbd_cmd = CMD_STOP
-
-            # 3. Poll Cosmic Byte Ares Tri-Mode via Windows XInput (Hot-Plug Safe)
+            # 3. Direct Cosmic Byte Ares Tri-Mode Poll (Zero Rumble, 5% DZ, Exact Inner Slowdown)
             ares_cmd = CMD_STOP
             ares_turbo = False
+            ares_horn  = False
+            ares_horn_mode = 0
             ares_left_cmd_pwm = 0
             ares_right_cmd_pwm = 0
 
             if xinput_dll is not None:
                 if not ares_connected:
-                    if now - last_ares_scan >= 0.25:
-                        last_ares_scan = now
+                    if perf_now - last_ares_scan >= 0.25:
+                        last_ares_scan = perf_now
                         for slot in range(4):
                             if xinput_dll.XInputGetState(slot, ctypes.byref(x_state)) == 0:
                                 ares_connected = True
                                 ares_slot = slot
+                                state["ares_connected"] = True
+                                state["ares_slot"] = slot
                                 break
                 else:
                     if xinput_dll.XInputGetState(ares_slot, ctypes.byref(x_state)) != 0:
                         ares_connected = False
-                        prev_lb = False
-                        prev_rb = False
+                        state["ares_connected"] = False
+                        prev_lb = prev_rb = prev_y = prev_du = prev_dd = prev_dl = prev_dr = prev_start = prev_back = False
+                        y_combo_used = False
 
                 if ares_connected:
                     gp = x_state.Gamepad
                     btns = gp.wButtons
 
-                    # LB / RB Gear Shifting (Edge-triggered)
-                    lb_now = bool(btns & XINPUT_LB)
-                    rb_now = bool(btns & XINPUT_RB)
+                    lb_now    = bool(btns & XINPUT_LB)
+                    rb_now    = bool(btns & XINPUT_RB)
+                    y_now     = bool(btns & XINPUT_Y)
+                    du_now    = bool(btns & XINPUT_DPAD_UP)
+                    dd_now    = bool(btns & XINPUT_DPAD_DOWN)
+                    dl_now    = bool(btns & XINPUT_DPAD_LEFT)
+                    dr_now    = bool(btns & XINPUT_DPAD_RIGHT)
+                    start_now = bool(btns & XINPUT_START)
+                    back_now  = bool(btns & XINPUT_BACK)
+
                     if lb_now and not prev_lb:
-                        current_gear = max(1, current_gear - 1)
+                        state["current_gear"] = max(1, state["current_gear"] - 1)
                     if rb_now and not prev_rb:
-                        current_gear = min(9, current_gear + 1)
-                    prev_lb = lb_now
-                    prev_rb = rb_now
+                        state["current_gear"] = min(9, state["current_gear"] + 1)
+
+                    if start_now and not prev_start:
+                        state["rev_beep_en"] = not state["rev_beep_en"]
+                    if back_now and not prev_back:
+                        state["police_pursuit"] = not state["police_pursuit"]
+
+                    if y_now and not prev_y:
+                        y_combo_used = False
+                    if y_now:
+                        if du_now and not prev_du:
+                            state["police_pursuit"] = False; state["light_mode"] = 1; y_combo_used = True
+                        elif dd_now and not prev_dd:
+                            state["police_pursuit"] = False; state["light_mode"] = 3; y_combo_used = True
+                        elif dl_now and not prev_dl:
+                            state["police_pursuit"] = False; state["light_mode"] = 4; y_combo_used = True
+                        elif dr_now and not prev_dr:
+                            state["police_pursuit"] = False; state["light_mode"] = 5; y_combo_used = True
+                    elif prev_y and not y_now:
+                        if not y_combo_used:
+                            state["police_pursuit"] = False
+                            state["light_mode"] = 2 if state["light_mode"] == 0 else 0
+
+                    prev_lb, prev_rb, prev_y = lb_now, rb_now, y_now
+                    prev_du, prev_dd, prev_dl, prev_dr = du_now, dd_now, dl_now, dr_now
+                    prev_start, prev_back = start_now, back_now
 
                     ares_turbo = bool(btns & XINPUT_A)
                     ares_brake = bool(btns & XINPUT_B)
                     ares_horn  = bool(btns & XINPUT_X)
-                    y_now      = bool(btns & XINPUT_Y)
-                    if y_now and not prev_y:
-                        led_on = not led_on
-                    prev_y = y_now
+
+                    if ares_horn:
+                        if du_now:   ares_horn_mode = 1
+                        elif dd_now: ares_horn_mode = 2
+                        elif dl_now: ares_horn_mode = 3
+                        elif dr_now: ares_horn_mode = 4
+                        else:        ares_horn_mode = 0
 
                     if not ares_brake:
-                        # Check D-Pad first for digital step driving
-                        du = bool(btns & XINPUT_DPAD_UP)
-                        dd = bool(btns & XINPUT_DPAD_DOWN)
-                        dl = bool(btns & XINPUT_DPAD_LEFT)
-                        dr = bool(btns & XINPUT_DPAD_RIGHT)
+                        # Throttle: BOTH RT/LT Triggers AND Left Stick Y (LY), 5% Deadzone
+                        trig_thr  = normalize_trigger(gp.bRightTrigger) - normalize_trigger(gp.bLeftTrigger)
+                        stick_thr = normalize_axis(gp.sThumbLY, STICK_DEADZONE)
+                        throttle  = trig_thr if abs(trig_thr) > 0.01 else stick_thr
 
-                        if du and dr:   ares_cmd = CMD_RIGHT_FRONT
-                        elif du and dl: ares_cmd = CMD_LEFT_FRONT
-                        elif dd and dr: ares_cmd = CMD_RIGHT_BACK
-                        elif dd and dl: ares_cmd = CMD_LEFT_BACK
-                        elif du:        ares_cmd = CMD_FORWARD
-                        elif dd:        ares_cmd = CMD_BACKWARD
-                        elif dl:        ares_cmd = CMD_PIVOT_LEFT
-                        elif dr:        ares_cmd = CMD_PIVOT_RIGHT
-                        else:
-                            # Proportional Triggers + Sticks
-                            rt = normalize_trigger(gp.bRightTrigger)
-                            lt = normalize_trigger(gp.bLeftTrigger)
-                            if rt > 0.0 or lt > 0.0:
-                                throttle = rt - lt
+                        # Steering: Right Stick X (RX) ONLY with 5% Deadzone (LX and RY disabled)
+                        steer = normalize_axis(gp.sThumbRX, STICK_DEADZONE)
+
+                        max_pwm = 255 if (ares_turbo or kbd_turbo) else GEARS[state["current_gear"]]['pwm']
+
+                        if abs(throttle) > 0.01:
+                            thr_mag = scale_to_motor_pwm(abs(throttle), max_pwm)
+                            steer_mag = min(1.0, abs(steer))
+                            # Exact proportional inner-wheel slowdown:
+                            # Steer 10% Left -> Left slows 10%, Right stays 100% of throttle!
+                            inner_mag = int(round(thr_mag * (1.0 - steer_mag)))
+                            if steer < 0.0:
+                                l_mag, r_mag = inner_mag, thr_mag
+                            elif steer > 0.0:
+                                l_mag, r_mag = thr_mag, inner_mag
                             else:
-                                throttle = normalize_axis(gp.sThumbLY, 0.15)
+                                l_mag, r_mag = thr_mag, thr_mag
 
-                            lx = normalize_axis(gp.sThumbLX, 0.15)
-                            rx = normalize_axis(gp.sThumbRX, 0.15)
-                            steer = rx if abs(rx) >= abs(lx) else lx
+                            if throttle >= 0.0:
+                                ares_left_cmd_pwm  = l_mag
+                                ares_right_cmd_pwm = r_mag
+                            else:
+                                ares_left_cmd_pwm  = -l_mag
+                                ares_right_cmd_pwm = -r_mag
+                            ares_cmd = CMD_ANALOG
+                        elif abs(steer) > 0.0:
+                            # Zero-throttle stationary pivot spin
+                            spin_mag = scale_to_motor_pwm(abs(steer), max_pwm)
+                            if steer > 0.0:
+                                ares_left_cmd_pwm  = spin_mag
+                                ares_right_cmd_pwm = -spin_mag
+                            else:
+                                ares_left_cmd_pwm  = -spin_mag
+                                ares_right_cmd_pwm = spin_mag
+                            ares_cmd = CMD_ANALOG
 
-                            if abs(throttle) > 0.01 or abs(steer) > 0.01:
-                                # Match reverse curve feel with keyboard [S+D]/[S+A]
-                                steer_eff = -steer if throttle < -0.15 else steer
-                                left_mix  = max(-1.0, min(1.0, throttle + steer_eff))
-                                right_mix = max(-1.0, min(1.0, throttle - steer_eff))
+            # 4. Build 8-Byte Control Frame
+            turbo_active   = kbd_turbo or ares_turbo
+            horn_active    = kbd_horn or (ares_connected and ares_horn)
+            active_horn_id = ares_horn_mode if (ares_connected and ares_horn) else state["horn_type"]
 
-                                max_pwm = 255 if (ares_turbo or kbd_turbo) else GEARS[current_gear]['pwm']
-                                l_mag = scale_to_motor_pwm(abs(left_mix), max_pwm)
-                                r_mag = scale_to_motor_pwm(abs(right_mix), max_pwm)
+            state["turbo_active"]       = turbo_active
+            state["horn_active"]        = horn_active
+            state["active_horn_id"]     = active_horn_id
+            state["ares_left_cmd_pwm"]  = ares_left_cmd_pwm
+            state["ares_right_cmd_pwm"] = ares_right_cmd_pwm
 
-                                ares_left_cmd_pwm  = -l_mag if left_mix < 0 else l_mag
-                                ares_right_cmd_pwm = -r_mag if right_mix < 0 else r_mag
-                                ares_cmd = CMD_ANALOG
+            common_aux_flags = (0x08 if state["rev_beep_en"] else 0) | (0x10 if horn_active else 0)
+            aux_cmd_byte = (state["light_mode"] & 0x07) | ((active_horn_id & 0x07) << 3) | (0x40 if state["police_pursuit"] else 0)
 
-            # 4. Dual-Input Arbitration (Keyboard + Ares Simultaneous Support)
-            turbo_active = kbd_turbo or ares_turbo
-            horn_on = kbd_horn or (ares_connected and ares_horn)
-            aux_bits = (0x08 if led_on else 0) | (0x10 if horn_on else 0)
-
+            cur_gear = state["current_gear"]
             if kbd_cmd != CMD_STOP:
-                active_cmd_id = kbd_cmd
-                active_source = "KEYBOARD"
-                frame_b1 = active_cmd_id
-                frame_b2 = 255 if turbo_active else GEARS[current_gear]['pwm']
-                frame_b3 = current_gear
-                frame_b4 = (1 if turbo_active else 0) | aux_bits
+                state["active_cmd_id"] = kbd_cmd
+                state["active_source"] = "KEYBOARD"
+                frame_b1 = kbd_cmd
+                frame_b2 = 255 if turbo_active else GEARS[cur_gear]['pwm']
+                frame_b3 = cur_gear
+                frame_b4 = (1 if turbo_active else 0) | common_aux_flags
             elif ares_cmd == CMD_ANALOG:
-                active_cmd_id = CMD_ANALOG
-                active_source = "ARES"
-                flags = aux_bits
+                state["active_cmd_id"] = CMD_ANALOG
+                state["active_source"] = "ARES"
+                flags = common_aux_flags
                 if ares_left_cmd_pwm < 0:  flags |= 0x01
                 if ares_right_cmd_pwm < 0: flags |= 0x02
                 if turbo_active:           flags |= 0x04
@@ -482,87 +631,37 @@ def main():
                 frame_b2 = min(255, abs(ares_left_cmd_pwm))
                 frame_b3 = min(255, abs(ares_right_cmd_pwm))
                 frame_b4 = flags
-            elif ares_cmd != CMD_STOP:
-                active_cmd_id = ares_cmd
-                active_source = "ARES-PAD"
-                frame_b1 = active_cmd_id
-                frame_b2 = 255 if turbo_active else GEARS[current_gear]['pwm']
-                frame_b3 = current_gear
-                frame_b4 = (1 if turbo_active else 0) | aux_bits
             else:
-                active_cmd_id = CMD_STOP
-                active_source = "IDLE"
+                state["active_cmd_id"] = CMD_STOP
+                state["active_source"] = "IDLE"
                 frame_b1 = CMD_STOP
                 frame_b2 = 0
-                frame_b3 = current_gear
-                frame_b4 = aux_bits
+                frame_b3 = cur_gear
+                frame_b4 = common_aux_flags
 
-            # 5. Transmit 6-Byte Binary Frame at 90 Hz
-            if now - last_serial_tx >= TX_INTERVAL_SEC:
-                last_serial_tx = now
-                frame = bytes([0xAA, frame_b1, frame_b2, frame_b3, frame_b4, 0x55])
+            payload = (frame_b1, frame_b2, frame_b3, frame_b4, aux_cmd_byte)
+            dt_tx = perf_now - last_serial_tx
+            changed = (payload != last_payload)
+
+            # 5. Instant Event-Driven + 200 Hz Direct Transmission (Zero Queue Lag!)
+            if (changed and dt_tx >= TX_MIN_GAP_SEC) or (dt_tx >= TX_HEARTBEAT_SEC):
+                last_serial_tx = perf_now
+                last_payload = payload
+                pc_seq = (pc_seq + 1) & 0xFF
+                seq_send_ts[pc_seq] = perf_now
+                frame = bytes([0xAA, frame_b1, frame_b2, frame_b3, frame_b4, aux_cmd_byte, pc_seq, 0x55])
                 try:
                     ser.write(frame)
-                    total_sent += 1
+                    state["total_sent"] += 1
                 except Exception:
                     pass
-
-            # 6. Read Telemetry from Dongle
-            if ser.in_waiting:
-                try:
-                    raw_data = ser.read(ser.in_waiting).decode('utf-8', errors='ignore')
-                    rx_buffer += raw_data
-                    while '\n' in rx_buffer:
-                        line, rx_buffer = rx_buffer.split('\n', 1)
-                        line = line.strip()
-                        if line.startswith("STAT:"):
-                            parts = line[5:].split(',')
-                            for p in parts:
-                                if p == "ACK_OK":
-                                    link_status = "ACK_OK"
-                                    last_ack_time = now
-                                elif p == "NO_ACK":
-                                    if now - last_ack_time > 0.5:
-                                        link_status = "NO_ACK"
-                                elif p.startswith("BAT:"):
-                                    rover_battery = p[4:]
-                                elif p.startswith("ACKS:"):
-                                    try: total_acks = int(p.split(':')[1])
-                                    except Exception: pass
-                                elif p.startswith("ML:"):
-                                    try: telemetry_l_pwm = int(p.split(':')[1])
-                                    except Exception: pass
-                                elif p.startswith("MR:"):
-                                    try: telemetry_r_pwm = int(p.split(':')[1])
-                                    except Exception: pass
-                                elif p.startswith("IL:"):
-                                    try:
-                                        val = p[3:]
-                                        if val.endswith('A'): val = val[:-1]
-                                        telemetry_l_current = float(val)
-                                    except Exception: pass
-                                elif p.startswith("IR:"):
-                                    try:
-                                        val = p[3:]
-                                        if val.endswith('A'): val = val[:-1]
-                                        telemetry_r_current = float(val)
-                                    except Exception: pass
-                except Exception:
-                    pass
-
-            # 7. Render HUD (~15 Hz)
-            if now - last_hud_render >= 0.066:
-                last_hud_render = now
-                render_hud(current_gear, turbo_active, active_cmd_id, active_source, link_status,
-                           total_acks, total_sent, rover_battery, telemetry_l_pwm, telemetry_r_pwm,
-                           telemetry_l_current, telemetry_r_current, ares_connected, ares_slot,
-                           ares_left_cmd_pwm, ares_right_cmd_pwm, led_on, horn_on)
 
             time.sleep(0.001)
 
     except KeyboardInterrupt:
+        stop_event.set()
         try:
-            ser.write(bytes([0xAA, CMD_STOP, 0, current_gear, 0, 0x55]))
+            ser.write(bytes([0xAA, CMD_STOP, 0, state["current_gear"], 0, 0, pc_seq, 0x55]))
             ser.close()
         except Exception:
             pass

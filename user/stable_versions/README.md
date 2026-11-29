@@ -26,11 +26,19 @@ This directory houses the fully verified, field-tested stable releases of the Cy
 
 ---
 
+### 📁 `v4_espnow_direct_teleop/` (Release 4.4 - November 2026)
+* **Architecture**: 2-MCU Zero-Latency Direct ESP-NOW Topology
+  * **Transmitter**: 38-Pin USB Type-C ESP32 Dongle (`921600` baud, zero-hold telemetry, fresh-frame burst drain).
+  * **Link**: ESP-NOW (2.4 GHz, Channel 1, `WIFI_PS_NONE`).
+  * **Rover Receiver & Powertrain**: 30-Pin Micro-USB ESP32 DevKit V1 driving dual BTS7960 43A H-bridges (`0 ms` direct drive + `15 ms` polarity-flip guard), `GPIO 19` PWM LED headlights (6 modes), and `GPIO 18` 12V passive buzzer synthesizer (5 horn/siren modes).
+* **Control**: `200+ Hz` event-driven Windows PC Cockpit with Cosmic Byte Ares Tri-Mode (`5%` deadzone, exact proportional inner-wheel slowdown steering) and zero-latch Keyboard fallback.
+
+---
+
 ## 🧪 ACTIVE DEVELOPMENT WORKSPACE
 
-* **Version 3.0 (NRF24 Ground Station Teleop)**:
-  * Currently in active testing and bench stabilization.
+* **Next Stage Upgrades (VDO.Ninja FPV Video + 60 FPS Graphical Dashboard + 4G/5G Phone OTG)**:
   * Located in: [`user/development/firmware/`](file:///c:/Users/sanjay/Desktop/Folders/Programs/cyber_rover/cyberrover%20X5/user/development/firmware)
-  * Once fully stabilized and field-verified, it will be promoted to `user/stable_versions/v3_nrf24_ground_station_teleop/`.
+  * Latest verified snapshot promoted to `user/stable_versions/v4_espnow_direct_teleop/`.
 
 

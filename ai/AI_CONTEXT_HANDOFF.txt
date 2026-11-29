@@ -2262,3 +2262,68 @@ Step 4.84: Current Calibration Fix, Aux Board Architecture & Battery Sense Prep 
     * Added ENABLE_BATTERY_SENSE toggle on GPIO 36 (VP) for optional 33k + 10k divider (4.30x ratio -> 2.93V at 12.6V full charge).
     * Cleaned up HUD link badge from misleading ACK 1% (20Hz RX / 90Hz TX) to ONLINE (SOLID 20Hz).
 ================================================================================
+Step 4.85: Split PCB Layout Finalized & 3S/4S Universal Voltage Divider Math (November 29, 2026): [RECORDED]
+  - Final Physical Partitioning:
+    * Main ESP32 Zero PCB: Houses ESP32, 1000uF 25V VIN cap, BTS7960 headers, AND the battery voltage divider feeding GPIO 36 (VP).
+    * Thin 5x35 Aux Zero PCB: Dedicated strictly to 12V LED + 12V Buzzer switching (2x TIP122, 2x 1k, 1x 1N4007), connected to Main PCB via GPIO 19, GPIO 18, and Common GND, and unplugged during 4S runs.
+  - Critical 4S LiPo (16.8V) ADC Safety Fix:
+    * Single 33k + 10k (4.30x) puts 3.91V onto GPIO 36 at 16.8V (EXCEEDS ESP32 3.3V/3.6V absolute max -> damages pin!).
+    * Universal 3S + 4S Solution using Veer's existing parts: Put BOTH 33k resistors in series (66k top) + 10k bottom (7.60x ratio):
+      - 3S Full (12.6V) -> 1.66V on GPIO 36 (linear ESP32 ADC sweet spot)
+      - 4S Full (16.8V) -> 2.21V on GPIO 36 (100% safe, < 2.5V linear ceiling)
+================================================================================
+Step 4.86: Full Vehicle Operational & Next-Phase Commercial-Grade Upgrade Roadmap (November 29, 2026): [ACTIVE ROADMAP]
+  - Milestone Achieved: Complete V4 hardware operational (30-pin ESP32 Zero PCB, dual BTS7960s, 38-pin ESP-NOW TX dongle, Ares Tri-Mode + Keyboard simultaneous driving, 12V LED on GPIO 19, 12V PASSIVE Buzzer on GPIO 18).
+  - Key Hardware Note: Buzzer on GPIO 18 is a 12V PASSIVE buzzer (supports full variable-frequency tone synthesis via ESP32 ledcWriteTone through TIP122!).
+  - Prioritized 5-Stage Upgrade Plan Requested by Veer:
+    1. Clean Input Mapping & Latency Telemetry: Remove duplicate key/button bindings, assign dedicated 1-to-1 controls on Ares + Keyboard, and measure true end-to-end RTT latency (ms) across PC -> TX -> RX -> TX -> PC.
+    2. Passive Buzzer Audio Engine (GPIO 18): Startup/Arming chime, Tactical chirp, Standard horn, Sweeping Police Siren, Reverse truck beep, and Low-battery alarm via ledcWriteTone().
+    3. Headlight Lighting Modes (GPIO 19 PWM): OFF, Low Beam (40%), High Beam (100%), Fast Strobe Blink, Police Sync Flash (synced with siren), and Failsafe SOS.
+    4. XInput Force-Feedback Rumble (Ares Tri-Mode): Built-in XInputSetState vibration on heavy load spikes (>10A), Turbo launch, Failsafe loss, and Link handshake.
+    5. Live Battery Sense (GPIO 36 66k/10k divider) + Fast 60 FPS Graphical Web Cockpit (ready for side-by-side VDO.Ninja FPV video + telemetry gauges).
+================================================================================
+Step 4.87: V4.3 Commercial Upgrade Deployed — Audio Synth, PWM Lights, Ares Rumble & RTT Latency (November 29, 2026): [DEPLOYED & READY TO FLASH]
+  - Upgraded Files (Must Re-Flash BOTH TX Dongle & Rover RX):
+    1. TX Dongle (06_v4_esp32_espnow_tx_dongle.ino):
+       * Upgraded to 8-byte Serial frame [0xAA][cmd][arg1][arg2][flags][aux][seq][0x55] and 10-byte GamerControlPacket.
+       * Relays 18-byte RoverFeedbackPacket including echoed pc_seq and rover_flags (RF) back to PC.
+    2. Rover RX (07_v4_esp32_espnow_rover_rx.ino):
+       * Passive Buzzer Synthesizer (GPIO 18 on isolated 2 kHz LEDC timer): Boot fanfare, Link-Lock chirp, Mode pip, 5 Horn/Siren modes (Dual Horn, Police Sweep, Tactical Chirp, Hi-Lo Siren, Show Melody), Auto Reverse Beep, and Low-Bat Alarm.
+       * Smart PWM Headlights (GPIO 19): OFF, Low Beam (35%), High Beam (100%), Fast Strobe, Police Sync Flash, Hazard Pulse, Failsafe SOS.
+    3. PC Cockpit (03_pc_cockpit/pc_ground_station_cockpit.py):
+       * Clean 1-to-1 controls (zero duplicate overlaps): [Start]/[M] toggles Racing (RT/LT+LX) vs RC 2-Stick (LY+RX).
+       * Live End-to-End RTT Latency (Avg/Min/Max ms) via echoed pc_seq.
+       * XInputSetState Rumble on Ares Tri-Mode for Link-Lock, Turbo, High-Load (>10A), Gear/Mode clicks, and Signal Loss.
+================================================================================
+Step 4.88: Custom Ares Axis Isolation (RT/LT+LY -> RX) & X+DPad / Y+DPad Combos (November 29, 2026): [COMPLETED]
+  - Ares Driving Axes Locked per Veer's Spec:
+    * Throttle: RT/LT Triggers AND Left Stick Y (LY) both active simultaneously.
+    * Steering: Right Stick X (RX) ONLY. Left Stick X (LX) and Right Stick Y (RY) completely ignored to prevent accidental steering drift.
+  - 5-Horn Combo System (Tuned to resonant 1300-2650 Hz passive buzzer band):
+    * [X] alone: Default continuous loud 2150 Hz horn while held.
+    * [X + D-Pad Up]: Police Sweep Siren (1300 <-> 2600 Hz).
+    * [X + D-Pad Down]: Hi-Lo European Siren (1450 / 2150 Hz).
+    * [X + D-Pad Left]: Tactical Triple-Chirp (2650 Hz).
+    * [X + D-Pad Right]: Show Fanfare Melody.
+  - Headlight Combo System:
+    * [Y] tap alone: Clean Toggle High Beam (100%) <-> OFF.
+    * [Y + D-Pad Up/Down/Left/Right]: Low Beam (35%), Fast Strobe, Police Flash, and Breathing Pulse.
+================================================================================
+Step 4.89: V4.4 Zero-Latency Direct-Path Optimization & 5% Deadzone Proportional Steering (November 30, 2026): [COMPLETED]
+  - Eliminated All Major Pipeline Latency Sources Across PC -> TX -> RX:
+    1. Rover RX Motor Ramp Removed (259ms -> 0ms): Replaced 10ms ACCEL_STEP=8.0 ramping in 07_v4_esp32_espnow_rover_rx.ino with immediate applyDirectDrive() inside executeCommand(). Only hard Forward<->Reverse polarity snaps hold a brief 15ms zero-coast guard; all normal driving, stopping, and steering apply instantaneously in microseconds.
+    2. Blocking ADC Wait Removed (3ms freeze -> 0.04ms): Removed 10x delayMicroseconds(100) loops in readDriverCurrentAmps(), using fast single-sample IIR smoothing.
+    3. USB Serial Upgraded to 921600 Baud (8x faster) across PC Cockpit, 06 TX Dongle, and 07 Rover RX, with burst-drain fresh-frame-only TX in 06 TX Dongle and zero-hold telemetry printout (removed 30ms artificial TX telemetry hold; RX feedback raised to 50 Hz / 20ms).
+    4. XInput Rumble Completely Removed: Eliminated XInputSetState() feedback output reports that stalled the half-duplex 2.4 GHz Ares Tri-Mode wireless link.
+    5. Isolated Threads & Zero Print Blocking in PC Cockpit: Moved RX Serial parsing and single-flush ANSI HUD rendering into daemon threads; main control loop runs pure non-blocking 200 Hz heartbeat + instant-on-change transmit (min gap 2ms) with ABOVE_NORMAL_PRIORITY_CLASS and removed keyboard 45ms release latch.
+  - Precision 5% Deadzone & Exact Proportional Inner-Wheel Slowdown:
+    * Stick Deadzone: 5% (0.05) on LY & RX | Trigger Deadzone: ~5% (13/255) on RT/LT.
+    * Forward/Reverse + Steer X%: Outer wheel stays at 100% throttle PWM while inner wheel slows by exact X% (e.g., 10% Left -> Left wheel = 90% of throttle PWM, Right wheel = 100% for exact duration held). Zero-throttle RX push performs stationary pivot spin.
+  - Re-Flash Required: BOTH 06_v4_esp32_espnow_tx_dongle.ino (921600 baud + zero-hold) AND 07_v4_esp32_espnow_rover_rx.ino (921600 baud + direct drive).
+================================================================================
+Step 4.90: V4.4 Promoted to Stable Release & Synced to GitHub (November 30, 2026): [COMPLETED & PUSHED]
+  - Veer confirmed V4.4 Direct-Path ESP-NOW Rover + Dongle + PC Cockpit works cleanly on hardware.
+  - Created Stable Snapshot: user/stable_versions/v4_espnow_direct_teleop/ (matching release layout with README.md, LAUNCH_COCKPIT.bat, firmware/06..., firmware/07..., pc_cockpit/pc_ground_station_cockpit.py, wiring/V4_ESPNOW_ZERO_PCB_MASTER_BLUEPRINT.txt).
+  - Updated user/stable_versions/README.md and pushed all commits + tag v4.4-stable-espnow-direct to origin/main (github.com/veerpratapsaw-code/Cyber_Rover_X5-Open-Source.git).
+  - Next Planned Milestone: Integrate FPV video stream (VDO.Ninja) and build fast graphical telemetry dashboard, then solder 66k + 10k battery divider on GPIO 36.
+================================================================================
