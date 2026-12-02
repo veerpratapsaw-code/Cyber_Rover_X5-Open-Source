@@ -1,18 +1,18 @@
-# CyberRover X5 — Stable Release v4.4 (Zero-Latency Dual-ESP32 ESP-NOW Direct Teleop)
+# CyberRover X5 — Stable Release v4.5 (Zero-Latency ESP-NOW + Unified VDO.Ninja Sunlight Web Cockpit)
 
 **Lead Architect & Developer:** Veer Pratap Saw (Veer) | Class 10 Student, Katras / Ramgarh, Jharkhand, India  
 **Release Status:** Field-Verified & Working Smoothly  
-**Git Tag:** `v4.4-stable-espnow-direct`  
+**Git Tag:** `v4.5-stable-espnow-vdoninja`  
 **Date:** November 2026
 
 ---
 
 ## 1. Architecture Summary
 
-This release freezes the verified **2-MCU Pure ESP-NOW Zero-Latency Direct Teleoperation Stack**:
-* **PC Cockpit (`pc_ground_station_cockpit.py`)**: Windows `ctypes` `200 Hz` + event-driven (`2 ms` min-gap) direct control thread over **`921600` baud**, isolated background Serial RX telemetry reader + live RTT latency meter, isolated single-flush HUD renderer, zero XInput rumble stalls, **`5%` stick/trigger deadzone**, and **exact proportional inner-wheel slowdown steering**.
-* **USB Ground Station Dongle (`06_v4_esp32_espnow_tx_dongle.ino`)**: 38-pin USB Type-C ESP32 (`08:F9:E0:9D:F1:C4`), Channel 1 ESP-NOW (`WIFI_STA`, `setSleep(false)`), burst-drain fresh-frame-only TX (`10`-byte packet), and zero-hold `STAT:ACK_OK` telemetry streaming at `921600` baud.
-* **Rover Unified Supervisor (`07_v4_esp32_espnow_rover_rx.ino`)**: 30-pin Micro-USB ESP32 DevKit V1 (`B0:CB:D8:CE:10:D4`), direct zero-ramp `applyDirectDrive()` (`0 ms` lag on start/stop/steer with `15 ms` polarity-reversal guard), dual BTS7960 43A MOSFET drivers (`GPIO 32/33`, `26/25`, `IS` `34/35`), 12V LED PWM lighting engine (`GPIO 19` via TIP122), 12V passive buzzer synthesizer (`GPIO 18` via TIP122), `500 ms` dead-man failsafe, and optional `3S/4S` battery voltage divider (`GPIO 36`).
+This release upgrades the verified **2-MCU Pure ESP-NOW Zero-Latency Direct Teleoperation Stack** with a **Unified VDO.Ninja + Outdoor Sunlight Web Cockpit**:
+* **PC Cockpit (`pc_ground_station_cockpit.py` + `cockpit_hud.html`)**: Windows `ctypes` `200 Hz` + event-driven (`2 ms` min-gap) direct control thread over **`921600` baud**, auto-launching a zero-install stdlib `ThreadingHTTPServer` + `30 Hz` SSE Web HUD (`http://127.0.0.1:8050`) embedding live **VDO.Ninja** FPV video, SVG speedometer, battery/current bars, 1-click **`SUNLIGHT`** mode (pure white/black high-contrast for 200-nit outdoor screens), and instant USB-unplug auto-quit.
+* **USB Ground Station Dongle (`06_v4_esp32_espnow_tx_dongle.ino`)**: 38-pin USB Type-C ESP32 (`08:F9:E0:9D:F1:C4`), Channel 1 ESP-NOW (`WIFI_STA`, `setSleep(false)`), `portMUX` spinlock protection, `25 Hz` keepalive, `250 ms` fast broadcast fallback on EMI/shock drops, and zero-hold `STAT:ACK_OK` telemetry streaming at `921600` baud.
+* **Rover Unified Supervisor (`07_v4_esp32_espnow_rover_rx.ino`)**: 30-pin Micro-USB ESP32 DevKit V1 (`B0:CB:D8:CE:10:D4`), direct zero-ramp `applyDirectDrive()` (`0 ms` lag with `15 ms` polarity-reversal guard), `650 ms` dead-man failsafe, brownout reboot detection (`rover_flags` bit `0x04`), calibrated `5.422f` `GPIO 36` battery sensing (`8`-sample trimmed mean), `GPIO 19` PWM LED headlights, and `GPIO 18` multi-tone buzzer synth with hard `0.00 V` LEDC detach on silence.
 
 ---
 
@@ -28,7 +28,8 @@ v4_espnow_direct_teleop/
 │   └── 07_v4_esp32_espnow_rover_rx/
 │       └── 07_v4_esp32_espnow_rover_rx.ino
 ├── pc_cockpit/
-│   └── pc_ground_station_cockpit.py
+│   ├── pc_ground_station_cockpit.py
+│   └── cockpit_hud.html
 └── wiring/
     └── V4_ESPNOW_ZERO_PCB_MASTER_BLUEPRINT.txt
 ```

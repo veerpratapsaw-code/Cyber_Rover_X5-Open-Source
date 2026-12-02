@@ -1,9 +1,9 @@
 @echo off
-title CYBERROVER X5 - STABLE v4.4 ZERO-LATENCY PC COCKPIT
+title CYBERROVER X5 - STABLE v4.5 UNIFIED VDO.NINJA + ESP-NOW COCKPIT
 color 0A
 
 echo ================================================================================
-echo   CYBERROVER X5 - STABLE v4.4 DIRECT-PATH PC COCKPIT (921600 BAUD / 200+ Hz)
+echo   CYBERROVER X5 - STABLE v4.5 UNIFIED WEB HUD + DIRECT ESP-NOW (921600 BAUD)
 echo   Lead Architect: Veer Pratap Saw - Katras / Ramgarh, Jharkhand
 echo ================================================================================
 echo.
@@ -37,7 +37,7 @@ if %errorlevel% neq 0 (
 )
 
 echo IMPORTANT: Close Arduino IDE Serial Monitor before continuing!
-echo Launching V4.4 Stable Cockpit...
+echo Launching V4.5 Stable Cockpit (Web HUD opens automatically)...
 echo.
 
 set "SCRIPT_PATH=%~dp0pc_cockpit\pc_ground_station_cockpit.py"
@@ -46,7 +46,8 @@ set "SCRIPT_PATH=%~dp0pc_cockpit\pc_ground_station_cockpit.py"
 if %errorlevel% neq 0 (
     echo.
     echo [!] Cockpit session closed with exit code %errorlevel%.
+    echo.
+    pause >nul
 )
 
-echo.
-pause >nul
+exit /b 0

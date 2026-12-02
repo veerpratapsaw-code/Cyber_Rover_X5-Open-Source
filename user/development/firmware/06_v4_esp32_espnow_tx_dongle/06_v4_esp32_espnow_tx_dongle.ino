@@ -21,9 +21,11 @@
 #include <esp_err.h>
 #include <esp_idf_version.h>
 
-#define ESPNOW_CHANNEL      1
-#define PIN_LED_BUILTIN     2
-#define LINK_TIMEOUT_MS     800
+#define ESPNOW_CHANNEL             1
+#define PIN_LED_BUILTIN            2
+#define LINK_TIMEOUT_MS            800
+#define FAST_BROADCAST_FALLBACK_MS 250
+#define KEEPALIVE_INTERVAL_MS      40   // 25 Hz keepalive prevents 500-650ms failsafe starvation
 
 // Default Rover RX MAC (auto-updated dynamically if different!)
 uint8_t roverMAC[6]     = { 0xB0, 0xCB, 0xD8, 0xCE, 0x10, 0xD4 };
@@ -59,6 +61,7 @@ static_assert(sizeof(GamerControlPacket) == 10, "GamerControlPacket must be 10 b
 static_assert(sizeof(RoverFeedbackPacket) == 18, "RoverFeedbackPacket must be 18 bytes");
 
 // --- State & Telemetry ---
+portMUX_TYPE rxMux = portMUX_INITIALIZER_UNLOCKED;
 static GamerControlPacket txPacket;
 volatile RoverFeedbackPacket latestFeedback;
 volatile uint8_t  learnedRoverMAC[6] = { 0xB0, 0xCB, 0xD8, 0xCE, 0x10, 0xD4 };
@@ -131,12 +134,14 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
   memcpy(&pkt, incomingData, sizeof(pkt));
   if (pkt.checksum != computeFeedbackChecksum(pkt)) return;
 
+  portENTER_CRITICAL_ISR(&rxMux);
   memcpy((void *)&latestFeedback, &pkt, sizeof(pkt));
   for (int i = 0; i < 6; i++) learnedRoverMAC[i] = src[i];
   roverMacLearned  = true;
   lastFeedbackMs   = millis();
   totalAcksReceived++;
   newFeedbackReady = true;
+  portEXIT_CRITICAL_ISR(&rxMux);
 }
 
 void transmitControlPacket(uint8_t cmd, uint8_t spd, uint8_t gr, uint8_t trb, uint8_t aux, uint8_t seq) {
@@ -157,9 +162,15 @@ void transmitControlPacket(uint8_t cmd, uint8_t spd, uint8_t gr, uint8_t trb, ui
   lastPcSeq       = seq;
   lastKeepaliveMs = millis();
 
-  bool linkAlive = (totalAcksReceived > 0) && ((int32_t)(millis() - lastFeedbackMs) < LINK_TIMEOUT_MS);
-  const uint8_t *dest = (linkAlive && unicastLocked) ? roverMAC : broadcastMAC;
-  esp_now_send(dest, (const uint8_t *)&txPacket, sizeof(txPacket));
+  uint32_t fbAge = millis() - lastFeedbackMs;
+  bool fastUnicastOk = (totalAcksReceived > 0) && ((int32_t)fbAge < FAST_BROADCAST_FALLBACK_MS);
+  const uint8_t *dest = (fastUnicastOk && unicastLocked) ? roverMAC : broadcastMAC;
+  esp_err_t err = esp_now_send(dest, (const uint8_t *)&txPacket, sizeof(txPacket));
+  if (err != ESP_OK) {
+    // Immediate broadcast fallback if unicast TX queue backed up during EMI/shock
+    unicastLocked = false;
+    esp_now_send(broadcastMAC, (const uint8_t *)&txPacket, sizeof(txPacket));
+  }
 }
 
 void setup() {
@@ -198,7 +209,9 @@ void loop() {
 
   if (roverMacLearned && !unicastLocked) {
     uint8_t macCopy[6];
+    portENTER_CRITICAL(&rxMux);
     for (int i = 0; i < 6; i++) macCopy[i] = learnedRoverMAC[i];
+    portEXIT_CRITICAL(&rxMux);
     memcpy(roverMAC, macCopy, 6);
     ensurePeer(roverMAC);
     unicastLocked = true;
@@ -254,26 +267,30 @@ void loop() {
     transmitControlPacket(freshCmd, freshSpd, freshGear, freshTrb, freshAux, freshSeq);
   }
 
-  // 2. Background Keepalive at 10 Hz when idle
-  if (now - lastKeepaliveMs >= 100) {
+  // 2. Background Keepalive at 25 Hz when idle (faster recovery after shock/EMI drops)
+  if (now - lastKeepaliveMs >= KEEPALIVE_INTERVAL_MS) {
     transmitControlPacket(lastCmdId, lastSpeed, lastGear, lastTurbo, lastAuxCmd, lastPcSeq);
   }
 
   // 3. Immediate Zero-Hold Telemetry Print to PC Cockpit
-  bool linkAlive = (totalAcksReceived > 0) && ((int32_t)(now - lastFeedbackMs) < LINK_TIMEOUT_MS);
-  if (!linkAlive) unicastLocked = false;
+  uint32_t fbAge = now - lastFeedbackMs;
+  bool linkAlive = (totalAcksReceived > 0) && ((int32_t)fbAge < LINK_TIMEOUT_MS);
+  if (!linkAlive || (int32_t)fbAge >= FAST_BROADCAST_FALLBACK_MS) unicastLocked = false;
 
   if (linkAlive) {
     if (newFeedbackReady) {
-      newFeedbackReady = false;
-      lastStatusPrintMs = now;
-
       RoverFeedbackPacket fb;
+      uint32_t acksCopy;
+      portENTER_CRITICAL(&rxMux);
+      newFeedbackReady = false;
       memcpy(&fb, (const void *)&latestFeedback, sizeof(fb));
+      acksCopy = totalAcksReceived;
+      portEXIT_CRITICAL(&rxMux);
+      lastStatusPrintMs = now;
 
       Serial.printf("STAT:ACK_OK,ID:%lu,ACKS:%lu,SEQ:%u,BAT:%.2fV,ML:%d,MR:%d,IL:%.2fA,IR:%.2fA,FS:%u,RF:%u\n",
                     (unsigned long)fb.ack_packet_id,
-                    (unsigned long)totalAcksReceived,
+                    (unsigned long)acksCopy,
                     fb.echo_pc_seq,
                     fb.battery_mv / 1000.0f,
                     fb.left_pwm,

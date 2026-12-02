@@ -20,8 +20,12 @@ V4.4 DIRECT-PATH ZERO-LATENCY ARCHITECTURE:
 import sys
 import time
 import os
+import json
+import socket
 import ctypes
 import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
     import serial
@@ -179,6 +183,18 @@ GEARS = {
 SERIAL_BAUD      = 921600
 TX_HEARTBEAT_SEC = 0.005   # 200 Hz base keepalive rate
 TX_MIN_GAP_SEC   = 0.002   # Instant transmit on any input change (max 500 Hz burst)
+WEB_HUD_PORT     = 8050    # Local Unified VDO.Ninja + Telemetry Web HUD port
+
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
 
 def find_serial_ports():
     return [p.device for p in serial.tools.list_ports.comports()]
@@ -259,6 +275,7 @@ def main():
     }
 
     stop_event = threading.Event()
+    usb_disconnected = threading.Event()
 
     # --- Thread 1: Isolated Serial RX Telemetry & True RTT Reader ---
     def rx_worker():
@@ -325,40 +342,197 @@ def main():
                                     except Exception: pass
                 else:
                     time.sleep(0.002)
+            except (serial.SerialException, OSError):
+                usb_disconnected.set()
+                stop_event.set()
+                break
             except Exception:
                 time.sleep(0.005)
 
-    # --- Thread 2: Isolated Single-Flush ANSI HUD Renderer (~12 Hz) ---
+    def build_hud_snapshot():
+        g = state["current_gear"]
+        gear_info = GEARS[g]
+        cmd_id = state["active_cmd_id"]
+        if cmd_id == CMD_ANALOG:
+            peak_pwm = max(abs(state["ares_left_cmd_pwm"]), abs(state["ares_right_cmd_pwm"]))
+            actual_kmh = (peak_pwm / 255.0) * 11.31
+        else:
+            actual_kmh = 11.31 if state["turbo_active"] else (0.00 if cmd_id == CMD_STOP else gear_info['speed_kmh'])
+
+        is_online = (state["link_status"] == "ACK_OK" and state["total_acks"] > 0)
+        rtt_avg = state["rtt_avg_ms"]
+        rtt_min = state["rtt_min_ms"] if state["rtt_min_ms"] < 900.0 else 0.0
+        rtt_max = state["rtt_max_ms"]
+        tl = state["telemetry_l_current"]
+        tr = state["telemetry_r_current"]
+        bat_str = state["rover_battery"]
+        try:
+            bat_v = float(bat_str.rstrip("Vv "))
+        except Exception:
+            bat_v = 0.0
+
+        return {
+            "gear": g,
+            "gear_desc": gear_info["desc"],
+            "gear_pwm": gear_info["pwm"],
+            "speed_kmh": round(actual_kmh, 2),
+            "cmd_id": cmd_id,
+            "online": is_online,
+            "rtt_avg": round(rtt_avg, 1),
+            "rtt_min": round(rtt_min, 1),
+            "rtt_max": round(rtt_max, 1),
+            "ares": state["ares_connected"],
+            "ares_slot": state["ares_slot"],
+            "source": state["active_source"],
+            "battery": bat_str,
+            "battery_v": bat_v,
+            "il": round(tl, 2),
+            "ir": round(tr, 2),
+            "total_a": round(tl + tr, 2),
+            "l_pwm": state["telemetry_l_pwm"],
+            "r_pwm": state["telemetry_r_pwm"],
+            "cmd_l": state["ares_left_cmd_pwm"],
+            "cmd_r": state["ares_right_cmd_pwm"],
+            "turbo": state["turbo_active"],
+            "light_mode": state["light_mode"],
+            "light_label": LIGHT_MODES[state["light_mode"]],
+            "horn_type": state["active_horn_id"],
+            "horn_label": HORN_TYPES[state["active_horn_id"]],
+            "horn_active": state["horn_active"] or state["police_pursuit"],
+            "police": state["police_pursuit"],
+            "rev_beep": state["rev_beep_en"],
+            "flags": state["rover_flags"],
+            "sent": state["total_sent"],
+            "acks": state["total_acks"],
+        }
+
+    # --- Thread 2: Unified Web HUD HTTP + 30 Hz SSE Server ---
+    html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cockpit_hud.html")
+    web_url = None
+    lan_url = None
+    web_server = None
+
+    class CockpitWebHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/" or self.path.startswith("/?"):
+                try:
+                    with open(html_path, "rb") as f:
+                        body = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception as exc:
+                    self.send_error(500, f"HUD load error: {exc}")
+            elif self.path == "/api/ping":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+            elif self.path == "/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                try:
+                    while not stop_event.is_set():
+                        payload = json.dumps(build_hud_snapshot(), separators=(",", ":"))
+                        self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        time.sleep(0.033)
+                    self.wfile.write(b"event: disconnected\ndata: {}\n\n")
+                    self.wfile.flush()
+                except Exception:
+                    pass
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            if self.path == "/api/action":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(min(length, 1024)).decode("utf-8", errors="ignore")
+                    act = json.loads(raw).get("action", "")
+                    if act == "gear_up":
+                        state["current_gear"] = min(9, state["current_gear"] + 1)
+                    elif act == "gear_down":
+                        state["current_gear"] = max(1, state["current_gear"] - 1)
+                    elif act == "cycle_light":
+                        state["police_pursuit"] = False
+                        state["light_mode"] = (state["light_mode"] + 1) % len(LIGHT_MODES)
+                    elif act == "cycle_horn":
+                        state["horn_type"] = (state["horn_type"] + 1) % len(HORN_TYPES)
+                    elif act == "toggle_police":
+                        state["police_pursuit"] = not state["police_pursuit"]
+                    elif act == "toggle_rev_beep":
+                        state["rev_beep_en"] = not state["rev_beep_en"]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":true}')
+                except Exception:
+                    self.send_error(400)
+            else:
+                self.send_error(404)
+
+    class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+
+    if os.path.exists(html_path):
+        for try_port in range(WEB_HUD_PORT, WEB_HUD_PORT + 6):
+            try:
+                web_server = ReusableThreadingHTTPServer(("0.0.0.0", try_port), CockpitWebHandler)
+                web_url = f"http://127.0.0.1:{try_port}"
+                lan_url = f"http://{get_local_ip()}:{try_port}"
+                web_thread = threading.Thread(target=web_server.serve_forever, daemon=True)
+                web_thread.start()
+                threading.Timer(0.35, lambda u=web_url: webbrowser.open(u)).start()
+                break
+            except OSError:
+                web_server = None
+
+    # --- Thread 3: Isolated Single-Flush ANSI HUD Renderer (~12 Hz) ---
     def hud_worker():
         while not stop_event.is_set():
-            g = state["current_gear"]
+            snap = build_hud_snapshot()
+            g = snap["gear"]
             gear_info = GEARS[g]
-            cmd_id = state["active_cmd_id"]
-            if cmd_id == CMD_ANALOG:
-                peak_pwm = max(abs(state["ares_left_cmd_pwm"]), abs(state["ares_right_cmd_pwm"]))
-                actual_kmh = (peak_pwm / 255.0) * 11.31
-            else:
-                actual_kmh = 11.31 if state["turbo_active"] else (0.00 if cmd_id == CMD_STOP else gear_info['speed_kmh'])
+            cmd_id = snap["cmd_id"]
+            actual_kmh = snap["speed_kmh"]
 
             cmd_display, cmd_sub = CMD_DISPLAY_MAP.get(cmd_id, ('IDLE', ''))
-            is_online = (state["link_status"] == "ACK_OK" and state["total_acks"] > 0)
-            rtt_avg = state["rtt_avg_ms"]
-            rtt_min = state["rtt_min_ms"] if state["rtt_min_ms"] < 900.0 else 0.0
-            rtt_max = state["rtt_max_ms"]
+            is_online = snap["online"]
+            rtt_avg = snap["rtt_avg"]
+            rtt_min = snap["rtt_min"]
+            rtt_max = snap["rtt_max"]
             link_str = f"ONLINE ({rtt_avg:4.1f} ms RTT)" if is_online else "SEARCHING / NO ACK"
             lat_str  = f"RTT Avg:{rtt_avg:4.1f}ms  Min:{rtt_min:4.1f}ms  Max:{rtt_max:4.1f}ms  (Direct Path)"
-            ares_str = f"CONNECTED [Slot {state['ares_slot']} | 5% DZ | Proportional Inner Turn]" if state["ares_connected"] else "DISCONNECTED (Keyboard Mode)"
+            ares_str = f"CONNECTED [Slot {snap['ares_slot']} | 5% DZ | Proportional Inner Turn]" if snap["ares"] else "DISCONNECTED (Keyboard Mode)"
 
-            tl = state["telemetry_l_current"]
-            tr = state["telemetry_r_current"]
-            total_current = tl + tr
+            tl = snap["il"]
+            tr = snap["ir"]
+            total_current = snap["total_a"]
             filled_bars = int(min(20, max(0, (total_current / 15.0) * 20)))
             load_bar = "█" * filled_bars + "░" * (20 - filled_bars)
 
-            lgt_str = "POLICE PURSUIT!" if state["police_pursuit"] else LIGHT_MODES[state["light_mode"]]
-            hrn_str = HORN_TYPES[state["active_horn_id"]] + (" [ON]" if (state["horn_active"] or state["police_pursuit"]) else "")
-            rb_str  = "ON" if state["rev_beep_en"] else "OFF"
-            hl_warn = " [HIGH LOAD!]" if (state["rover_flags"] & 0x01) else ""
+            lgt_str = "POLICE PURSUIT!" if snap["police"] else snap["light_label"]
+            hrn_str = snap["horn_label"] + (" [ON]" if snap["horn_active"] else "")
+            rb_str  = "ON" if snap["rev_beep"] else "OFF"
+            hl_warn = ""
+            if snap["flags"] & 0x01:
+                hl_warn += " [HIGH LOAD!]"
+            if snap["flags"] & 0x02:
+                hl_warn += " [LOW BAT!]"
+            if snap["flags"] & 0x04:
+                hl_warn += " [BROWNOUT REBOOT!]"
+
+            web_line = f"  WEB FPV HUD   : {web_url}  (Phone/LAN: {lan_url})" if web_url else "  WEB FPV HUD   : OFF (cockpit_hud.html missing)"
 
             buf = (
                 "\033[H"
@@ -368,13 +542,13 @@ def main():
                 + f"  RADIO LINK    : ESP-NOW Ch 1                STATUS : {link_str:<23}\033[K\n"
                 + f"  END-TO-END LAG: {lat_str:<60}\033[K\n"
                 + f"  ARES GAMEPAD  : {ares_str:<60}\033[K\n"
-                + f"  ROVER BATTERY : {state['rover_battery']:<18}          TOTAL CURRENT: {total_current:5.2f} A{hl_warn}\033[K\n"
+                + f"  ROVER BATTERY : {snap['battery']:<18}          TOTAL CURRENT: {total_current:5.2f} A{hl_warn}\033[K\n"
                 + f"  CURRENT LOAD  : [{load_bar}] {total_current:4.1f}A / 15.0A MAX\033[K\n"
-                + f"  MOTORS        : L: {state['telemetry_l_pwm']:+4d} PWM ({tl:4.2f} A)  |  R: {state['telemetry_r_pwm']:+4d} PWM ({tr:4.2f} A)\033[K\n"
+                + f"  MOTORS        : L: {snap['l_pwm']:+4d} PWM ({tl:4.2f} A)  |  R: {snap['r_pwm']:+4d} PWM ({tr:4.2f} A)\033[K\n"
                 + "-" * 78 + "\033[K\n"
-                + f"  GEAR / SPEED  : [{g}/9] {gear_info['desc']:<10} (Max {gear_info['pwm']:3d}) | EST: {actual_kmh:5.2f} km/h | TURBO: {'ON!' if state['turbo_active'] else 'OFF'}\033[K\n"
+                + f"  GEAR / SPEED  : [{g}/9] {gear_info['desc']:<10} (Max {gear_info['pwm']:3d}) | EST: {actual_kmh:5.2f} km/h | TURBO: {'ON!' if snap['turbo'] else 'OFF'}\033[K\n"
                 + f"  LIGHTS & AUDIO: LED: {lgt_str:<16} | HORN: {hrn_str:<19} | REV-BEEP: {rb_str}\033[K\n"
-                + f"  DRIVE STATE   : {cmd_display:<15} [{state['active_source']:<8}] L:{state['ares_left_cmd_pwm']:+4d} R:{state['ares_right_cmd_pwm']:+4d}\033[K\n"
+                + f"  DRIVE STATE   : {cmd_display:<15} [{snap['source']:<8}] L:{snap['cmd_l']:+4d} R:{snap['cmd_r']:+4d}\033[K\n"
                 + "-" * 78 + "\033[K\n"
                 + "  ARES    : [RT/LT or LY] Throttle | [RX] Steer 5% DZ (10% turn = 10% inner) \033[K\n"
                 + "            [A] Turbo | [B] Brake | [LB/RB] Gear | [X/X+DPad] | [Y/Y+DPad]    \033[K\n"
@@ -382,7 +556,8 @@ def main():
                 + "  KEYBD   : [WASD]+[Q/E/Z/C] Drive | [1-9] Gear | [SPACE] Turbo | [ESC] Exit  \033[K\n"
                 + "            [L] Lights | [H] Horn | [K] Siren | [P] Police | [R] RevBeep      \033[K\n"
                 + "=" * 78 + "\033[K\n"
-                + f"  Port: {port_name} @ {SERIAL_BAUD} | Sent: {state['total_sent']} | ACKs: {state['total_acks']}   \033[K\n"
+                + f"{web_line:<78}\033[K\n"
+                + f"  Port: {port_name} @ {SERIAL_BAUD} | Sent: {snap['sent']} | ACKs: {snap['acks']}   \033[K\n"
             )
             try:
                 sys.stdout.write(buf)
@@ -392,12 +567,34 @@ def main():
             time.sleep(0.08)
 
     os.system('cls')
-    print("\n" * 21)
+    print("\n" * 22)
 
     rx_thread = threading.Thread(target=rx_worker, daemon=True)
     hud_thread = threading.Thread(target=hud_worker, daemon=True)
     rx_thread.start()
     hud_thread.start()
+
+    def cleanup_and_exit(msg, send_stop=False):
+        stop_event.set()
+        if send_stop:
+            try:
+                ser.write(bytes([0xAA, CMD_STOP, 0, state["current_gear"], 0, 0, pc_seq, 0x55]))
+            except Exception:
+                pass
+        time.sleep(0.08)
+        try:
+            ser.close()
+        except Exception:
+            pass
+        if web_server is not None:
+            try:
+                web_server.shutdown()
+                web_server.server_close()
+            except Exception:
+                pass
+        if winmm:
+            winmm.timeEndPeriod(1)
+        print(msg)
 
     # Main Direct-Path Control Loop State
     pc_seq = 0
@@ -415,12 +612,12 @@ def main():
         while True:
             perf_now = time.perf_counter()
 
+            if usb_disconnected.is_set() or stop_event.is_set():
+                cleanup_and_exit(f"\n\n>>> [DISCONNECTED] ESP32 Dongle ({port_name}) unplugged. Exiting cockpit...")
+                return
+
             if is_key_down(VK_ESCAPE):
-                ser.write(bytes([0xAA, CMD_STOP, 0, state["current_gear"], 0, 0, pc_seq, 0x55]))
-                stop_event.set()
-                print("\n\n>>> ESC Pressed. Exiting safely...")
-                ser.close()
-                if winmm: winmm.timeEndPeriod(1)
+                cleanup_and_exit("\n\n>>> ESC Pressed. Exiting safely...", send_stop=True)
                 return
 
             # 1. Keyboard Gears & Single-Tap Function Toggles
@@ -653,20 +850,17 @@ def main():
                 try:
                     ser.write(frame)
                     state["total_sent"] += 1
+                except (serial.SerialException, OSError):
+                    usb_disconnected.set()
+                    cleanup_and_exit(f"\n\n>>> [DISCONNECTED] ESP32 Dongle ({port_name}) unplugged. Exiting cockpit...")
+                    return
                 except Exception:
                     pass
 
             time.sleep(0.001)
 
     except KeyboardInterrupt:
-        stop_event.set()
-        try:
-            ser.write(bytes([0xAA, CMD_STOP, 0, state["current_gear"], 0, 0, pc_seq, 0x55]))
-            ser.close()
-        except Exception:
-            pass
-        if winmm: winmm.timeEndPeriod(1)
-        print("\n\n>>> Teleoperation stopped safely.")
+        cleanup_and_exit("\n\n>>> Teleoperation stopped safely.", send_stop=True)
 
 if __name__ == '__main__':
     main()

@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CyberRover X5 — Asphalt Tactical HUD</title>
+  <style>
+    :root {
+      --bg-glass: rgba(8, 10, 15, 0.72);
+      --bg-glass-solid: rgba(10, 12, 16, 0.88);
+      --border-sharp: rgba(255, 255, 255, 0.18);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent-amber: #ffbe0b;
+      --accent-orange: #ff7b00;
+      --accent-red: #e11d48;
+      --accent-green: #22c55e;
+      --accent-cyan: #38bdf8;
+      --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "Consolas", "Cascadia Mono", ui-monospace, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #040507;
+      color: var(--text-main);
+      font-family: var(--font-ui);
+      user-select: none;
+    }
+
+    /* Fullscreen WebRTC Video Feed */
+    #video-stage {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      background: #040507;
+    }
+
+    #vdo-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* HUD Overlay Layer */
+    #hud-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .hud-interactive {
+      pointer-events: auto;
+    }
+
+    /* ==================== TOP-LEFT: INPUT & DRIVE STATE ==================== */
+    #top-left {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      width: 248px;
+      background: var(--bg-glass);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid var(--border-sharp);
+      border-left: 3px solid #ffffff;
+      clip-path: polygon(0 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
+      padding: 9px 18px 9px 12px;
+    }
+
+    .tl-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+
+    .tl-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 11px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tl-k {
+      color: var(--text-muted);
+      font-weight: 600;
+      letter-spacing: 0.06em;
+    }
+
+    .tl-v {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    /* ==================== TOP-CENTER: ASPHALT TRAPEZOID SPEED & GEAR ==================== */
+    #top-center {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      width: 440px;
+      max-width: calc(100vw - 540px);
+    }
+
+    .trap-speed-shell {
+      width: 100%;
+      height: 22px;
+      background: rgba(15, 18, 26, 0.78);
+      border-top: 1px solid rgba(255, 255, 255, 0.25);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+      clip-path: polygon(0 0, 100% 0, calc(100% - 22px) 100%, 22px 100%);
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    }
+
+    #speed-trap-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #ffbe0b 0%, #ff8800 72%, #ff3b30 100%);
+      transition: width 70ms linear, background 120ms ease;
+      position: relative;
+    }
+
+    #speed-trap-fill.turbo-active {
+      background: linear-gradient(90deg, #ff4500 0%, #ff004c 100%);
+    }
+
+    /* Crisp Asphalt segment notches overlaid on the trapezoid bar */
+    .trap-ticks {
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(
+        -68deg,
+        transparent,
+        transparent 18px,
+        rgba(4, 5, 7, 0.35) 18px,
+        rgba(4, 5, 7, 0.35) 21px
+      );
+      pointer-events: none;
+    }
+
+    .gear-speed-plate {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: var(--bg-glass);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid var(--border-sharp);
+      clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+      padding: 5px 18px;
+      min-width: 310px;
+    }
+
+    .gear-btn {
+      width: 28px;
+      height: 24px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: #101217;
+      color: #ffffff;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
+
+    .gear-btn:hover {
+      background: #232732;
+    }
+
+    .gear-readout {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      min-width: 106px;
+      justify-content: center;
+    }
+
+    #gear-num {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 900;
+      color: var(--accent-amber);
+      letter-spacing: 0.04em;
+    }
+
+    #gear-name {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #e2e8f0;
+    }
+
+    .speed-readout {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+      padding-left: 10px;
+      border-left: 1px solid rgba(255, 255, 255, 0.22);
+      min-width: 84px;
+      justify-content: flex-end;
+    }
+
+    #speed-val {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      color: #ffffff;
+      line-height: 1;
+    }
+
+    .speed-unit {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.06em;
+    }
+
+    #turbo-tag {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 54px;
+      height: 20px;
+      font-size: 10px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      background: #14161c;
+      color: #64748b;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      flex: 0 0 auto;
+    }
+
+    #turbo-tag.active {
+      background: var(--accent-red);
+      color: #ffffff;
+      border-color: #ffffff;
+    }
+
+    #alert-banner {
+      display: none;
+      background: rgba(225, 29, 72, 0.92);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 100%, 0 100%);
+      padding: 4px 16px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    /* ==================== TOP-RIGHT: BATTERY + ASPHALT TIMER + LINK/LATENCY ==================== */
+    #top-right {
+      position: fixed;
+      top: 12px;
+      right: 16px;
+      width: 266px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tr-bat-box {
+      background: var(--bg-glass);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid var(--border-sharp);
+      border-right: 3px solid var(--accent-amber);
+      clip-path: polygon(12px 0, 100% 0, 100% 100%, 0 100%);
+      padding: 8px 14px 7px 20px;
+    }
+
+    .tr-bat-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+    }
+
+    .tr-bat-lbl {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+
+    #bat-val {
+      font-family: var(--font-mono);
+      font-size: 26px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      color: #ffffff;
+    }
+
+    .bat-bar-track {
+      height: 5px;
+      background: rgba(255, 255, 255, 0.12);
+      margin-top: 6px;
+      overflow: hidden;
+    }
+
+    #bat-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-green);
+      transition: width 160ms linear, background-color 180ms ease;
+    }
+
+    /* Asphalt 9 Red Timer Strip */
+    .tr-timer-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: linear-gradient(90deg, rgba(225, 29, 72, 0.94) 0%, rgba(190, 18, 60, 0.92) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%);
+      padding: 4px 12px 4px 18px;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      font-weight: 800;
+      color: #ffffff;
+      box-shadow: 0 4px 14px rgba(225, 29, 72, 0.35);
+    }
+
+    .timer-cell {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .timer-tag {
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      opacity: 0.85;
+    }
+
+    /* Connection & Latency Details Box */
+    .tr-link-box {
+      background: var(--bg-glass);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid var(--border-sharp);
+      clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%);
+      padding: 8px 12px 8px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tr-link-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 2px;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 72px;
+      height: 20px;
+      font-size: 10px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    .status-chip.online {
+      background: rgba(34, 197, 94, 0.22);
+      color: #4ade80;
+      border-color: rgba(74, 222, 128, 0.55);
+    }
+
+    .status-chip.offline {
+      background: rgba(225, 29, 72, 0.24);
+      color: #fb7185;
+      border-color: rgba(251, 113, 133, 0.55);
+    }
+
+    .tr-kv {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tr-k {
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .tr-v {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    /* ==================== BOTTOM-LEFT: LEFT MOTOR IL TRAPEZIUM GRAPH ==================== */
+    #bottom-left {
+      position: fixed;
+      bottom: 14px;
+      left: 16px;
+      width: 248px;
+      background: var(--bg-glass);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid var(--border-sharp);
+      border-left: 3px solid var(--accent-cyan);
+      clip-path: polygon(0 0, calc(100% - 20px) 0, 100% 100%, 0 100%);
+      padding: 9px 18px 10px 12px;
+    }
+
+    .bl-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 6px;
+    }
+
+    .bl-title {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .bl-amps {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      color: #ffffff;
+    }
+
+    /* Trapezium SVG Chart Window */
+    .trap-graph-wrap {
+      width: 100%;
+      height: 62px;
+      background: rgba(4, 7, 12, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
+      position: relative;
+      overflow: hidden;
+    }
+
+    #il-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Secondary Sleek Trapezium Bar directly under Graph */
+    .il-trap-bar-shell {
+      margin-top: 6px;
+      width: 100%;
+      height: 10px;
+      background: rgba(255, 255, 255, 0.1);
+      clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 100%, 0 100%);
+      overflow: hidden;
+    }
+
+    #il-trap-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #22c55e);
+      transition: width 80ms linear, background 150ms ease;
+    }
+
+    .bl-sub {
+      margin-top: 5px;
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ==================== BOTTOM-RIGHT: RIGHT MOTOR IR 90-DEGREE VERTICAL BAR ==================== */
+    #bottom-right {
+      position: fixed;
+      bottom: 14px;
+      right: 16px;
+      background: var(--bg-glass);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid var(--border-sharp);
+      border-right: 3px solid var(--accent-amber);
+      clip-path: polygon(16px 0, 100% 0, 100% 100%, 0 100%);
+      padding: 10px 14px 10px 22px;
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      height: 142px;
+    }
+
+    .br-meta {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      height: 100%;
+      text-align: right;
+      min-width: 102px;
+    }
+
+    .br-title {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    #ir-val {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      color: #ffffff;
+      line-height: 1.05;
+    }
+
+    .br-sub {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
+    }
+
+    /* 90-degree rotated vertical bar graph (bottom-to-top) */
+    .ir-vbar-wrap {
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+      height: 118px;
+    }
+
+    .ir-scale {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      color: var(--text-muted);
+      text-align: right;
+      padding: 1px 0;
+    }
+
+    .ir-vbar-track {
+      width: 26px;
+      height: 100%;
+      background: rgba(4, 7, 12, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: flex-end;
+    }
+
+    #ir-vbar-fill {
+      width: 100%;
+      height: 0%;
+      background: linear-gradient(0deg, #22c55e 0%, #ffbe0b 65%, #e11d48 100%);
+      transition: height 80ms linear;
+    }
+
+    .ir-vbar-ticks {
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 12px,
+        rgba(4, 5, 7, 0.5) 12px,
+        rgba(4, 5, 7, 0.5) 14px
+      );
+      pointer-events: none;
+    }
+
+    /* ==================== BOTTOM-CENTER: PRO BLACK & WHITE FIXED TOGGLE DOCK ==================== */
+    #bottom-dock {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--bg-glass-solid);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      padding: 6px 8px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 5px;
+      max-width: calc(100vw - 470px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.72);
+    }
+
+    .dock-sep {
+      width: 1px;
+      height: 22px;
+      background: rgba(255, 255, 255, 0.2);
+      margin: 0 2px;
+      flex: 0 0 auto;
+    }
+
+    .stream-input {
+      width: 98px;
+      height: 30px;
+      background: #090a0d;
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      padding: 0 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      outline: none;
+      flex: 0 0 auto;
+    }
+
+    .stream-input:focus {
+      border-color: #ffffff;
+    }
+
+    /* Fixed-dimension B&W toggle buttons: zero resize/scale on click */
+    .pro-btn {
+      height: 30px;
+      padding: 0 6px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: #101216;
+      color: #e2e8f0;
+      font-family: var(--font-ui);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+      cursor: pointer;
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+
+    .pro-btn:hover {
+      background: #1e2128;
+      border-color: rgba(255, 255, 255, 0.55);
+    }
+
+    .pro-btn.active {
+      background: #ffffff;
+      color: #07080a;
+      border-color: #ffffff;
+    }
+
+    /* Explicit fixed widths so label updates NEVER alter button dimensions */
+    .w-load { width: 50px; }
+    .w-codec { width: 52px; }
+    .w-br { width: 56px; }
+    .w-stats { width: 72px; }
+    .w-rot { width: 64px; }
+    .w-led { width: 114px; }
+    .w-horn { width: 118px; }
+    .w-police { width: 64px; }
+    .w-rev { width: 76px; }
+    .w-full { width: 48px; }
+
+    /* Disconnect Overlay */
+    #disconnect-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 99;
+      background: rgba(4, 5, 7, 0.92);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 10px;
+    }
+
+    #disconnect-overlay h1 {
+      font-size: 24px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent-red);
+    }
+
+    #disconnect-overlay p {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+
+<body>
+  <!-- Live VDO.Ninja Video Backdrop -->
+  <div id="video-stage">
+    <iframe id="vdo-frame" allow="autoplay; camera; microphone; fullscreen; picture-in-picture"></iframe>
+  </div>
+
+  <div id="hud-layer">
+    <!-- TOP-LEFT: Controller & Drive Info -->
+    <div id="top-left">
+      <div class="tl-head">
+        <span>CYBERROVER X5</span>
+        <span id="tl-link-name">LINK</span>
+      </div>
+      <div class="tl-row">
+        <span class="tl-k">INPUT</span>
+        <span id="tl-input" class="tl-v">KEYBOARD</span>
+      </div>
+      <div class="tl-row">
+        <span class="tl-k">PWM OUT</span>
+        <span id="tl-pwm" class="tl-v">L +0 | R +0</span>
+      </div>
+    </div>
+
+    <!-- TOP-CENTER: Asphalt 9 Sharp Trapezoid Speed Bar + Gear System -->
+    <div id="top-center">
+      <div class="trap-speed-shell">
+        <div id="speed-trap-fill"></div>
+        <div class="trap-ticks"></div>
+      </div>
+
+      <div class="gear-speed-plate hud-interactive">
+        <button class="gear-btn" onclick="sendAction('gear_down')" title="Gear Down (LB)">-</button>
+        <div class="gear-readout">
+          <span id="gear-num">G5</span>
+          <span id="gear-name">CRUISE</span>
+        </div>
+        <button class="gear-btn" onclick="sendAction('gear_up')" title="Gear Up (RB)">+</button>
+
+        <div class="speed-readout">
+          <span id="speed-val">0.0</span>
+          <span class="speed-unit">KM/H</span>
+        </div>
+
+        <span id="turbo-tag">TURBO</span>
+      </div>
+
+      <div id="alert-banner">NO RADIO ACK</div>
+    </div>
+
+    <!-- TOP-RIGHT: Battery Voltage + Red Online/Moving Timer + Link/Latency Details -->
+    <div id="top-right">
+      <div class="tr-bat-box">
+        <div class="tr-bat-top">
+          <span class="tr-bat-lbl">BATTERY</span>
+          <span id="bat-val">0.00V</span>
+        </div>
+        <div class="bat-bar-track">
+          <div id="bat-bar"></div>
+        </div>
+      </div>
+
+      <div class="tr-timer-strip">
+        <div class="timer-cell">
+          <span class="timer-tag">ON</span>
+          <span id="timer-online">00:00</span>
+        </div>
+        <div class="timer-cell">
+          <span class="timer-tag">MOVE</span>
+          <span id="timer-moving">00:00.0</span>
+        </div>
+      </div>
+
+      <div class="tr-link-box">
+        <div class="tr-link-head">
+          <span id="link-chip" class="status-chip offline">NO ACK</span>
+          <span id="ack-counts" class="tr-v" style="font-size:10px;">ACK 0 / 0</span>
+        </div>
+        <div class="tr-kv">
+          <span class="tr-k">CTRL RTT</span>
+          <span id="ctrl-rtt" class="tr-v">0.0 ms</span>
+        </div>
+        <div class="tr-kv">
+          <span class="tr-k">VIDEO LAT</span>
+          <span id="vid-lat" class="tr-v">0 ms</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM-LEFT: Left Motor Current (IL) in Trapezium Graph -->
+    <div id="bottom-left">
+      <div class="bl-head">
+        <span class="bl-title">LEFT MOTOR · IL</span>
+        <span id="il-val" class="bl-amps">0.00 A</span>
+      </div>
+      <div class="trap-graph-wrap">
+        <svg id="il-svg" viewBox="0 0 220 62" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="ilGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.78" />
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.08" />
+            </linearGradient>
+          </defs>
+          <line x1="0" y1="21" x2="220" y2="21" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
+          <line x1="0" y1="41" x2="220" y2="41" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
+          <polygon id="il-area" points="0,62 220,62 220,62 0,62" fill="url(#ilGrad)" />
+          <polyline id="il-line" points="0,62 220,62" fill="none" stroke="#38bdf8" stroke-width="2" />
+        </svg>
+      </div>
+      <div class="il-trap-bar-shell">
+        <div id="il-trap-bar"></div>
+      </div>
+      <div class="bl-sub">
+        <span id="il-pwm">PWM +0</span>
+        <span id="il-peak">MAX 15.0A</span>
+      </div>
+    </div>
+
+    <!-- BOTTOM-RIGHT: Right Motor Current (IR) 90-Degree Vertical Bar Graph -->
+    <div id="bottom-right">
+      <div class="br-meta">
+        <div>
+          <div class="br-title">RIGHT MOTOR · IR</div>
+          <div id="ir-val">0.00 A</div>
+        </div>
+        <div class="br-sub">
+          <div id="ir-pwm">PWM +0</div>
+          <div id="cur-total">TOT 0.00 A</div>
+        </div>
+      </div>
+
+      <div class="ir-vbar-wrap">
+        <div class="ir-scale">
+          <span>15A</span>
+          <span>10A</span>
+          <span>5A</span>
+          <span>0</span>
+        </div>
+        <div class="ir-vbar-track">
+          <div id="ir-vbar-fill"></div>
+          <div class="ir-vbar-ticks"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM-CENTER: Sleek Pro Black/White Fixed Toggle Controls -->
+    <div id="bottom-dock" class="hud-interactive">
+      <input id="stream-id" class="stream-input" type="text" value="cyberrover5" spellcheck="false" title="VDO.Ninja Stream ID" />
+      <button id="btn-apply-stream" class="pro-btn w-load">LOAD</button>
+      <div class="dock-sep"></div>
+      <button id="btn-codec" class="pro-btn w-codec">VP8</button>
+      <button id="btn-bitrate" class="pro-btn w-br">500K</button>
+      <button id="btn-stats" class="pro-btn w-stats">STATS OFF</button>
+      <button id="btn-rotate" class="pro-btn w-rot">ROT 0°</button>
+      <div class="dock-sep"></div>
+      <button id="btn-lights" class="pro-btn w-led" onclick="sendAction('cycle_light')">LED OFF</button>
+      <button id="btn-horn" class="pro-btn w-horn" onclick="sendAction('cycle_horn')">DEFAULT HORN</button>
+      <button id="btn-police" class="pro-btn w-police" onclick="sendAction('toggle_police')">POLICE</button>
+      <button id="btn-rev" class="pro-btn w-rev" onclick="sendAction('toggle_rev_beep')">REV ON</button>
+      <div class="dock-sep"></div>
+      <button id="btn-fullscreen" class="pro-btn w-full">FULL</button>
+    </div>
+  </div>
+
+  <!-- Disconnect Overlay -->
+  <div id="disconnect-overlay">
+    <h1>COCKPIT LINK CLOSED</h1>
+    <p>Ground Station closed or USB Dongle unplugged.</p>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "cyberrover_x5_hud_prefs_v3";
+    const prefs = Object.assign({
+      streamId: "cyberrover5",
+      codec: "vp8",
+      bitrate: 500,
+      stats: false,
+      rotate: 0
+    }, JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"));
+
+    function savePrefs() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    }
+
+    const vdoFrame = document.getElementById("vdo-frame");
+    const streamInput = document.getElementById("stream-id");
+    const btnCodec = document.getElementById("btn-codec");
+    const btnBitrate = document.getElementById("btn-bitrate");
+    const btnStats = document.getElementById("btn-stats");
+    const btnRotate = document.getElementById("btn-rotate");
+
+    function buildVdoUrl() {
+      const id = encodeURIComponent((prefs.streamId || "cyberrover5").trim());
+      const codec = prefs.codec === "h264" ? "h264" : "vp8";
+      const br = Number(prefs.bitrate) === 1000 ? 1000 : 500;
+      let url = `https://vdo.ninja/?view=${id}&lowlatency&buffer=0&noaudio&codec=${codec}&videobitrate=${br}`;
+      if (prefs.stats) url += "&stats";
+      if (prefs.rotate && prefs.rotate !== 0) url += `&rotatewindow=${prefs.rotate}`;
+      return url;
+    }
+
+    function applyPrefsToUi(reloadVideo) {
+      streamInput.value = prefs.streamId;
+      btnCodec.textContent = prefs.codec === "h264" ? "H264" : "VP8";
+      btnCodec.classList.toggle("active", prefs.codec === "h264");
+
+      btnBitrate.textContent = Number(prefs.bitrate) === 1000 ? "1000K" : "500K";
+      btnBitrate.classList.toggle("active", Number(prefs.bitrate) === 1000);
+
+      btnStats.textContent = prefs.stats ? "STATS ON" : "STATS OFF";
+      btnStats.classList.toggle("active", !!prefs.stats);
+
+      btnRotate.textContent = `ROT ${prefs.rotate}°`;
+      btnRotate.classList.toggle("active", prefs.rotate !== 0);
+
+      if (reloadVideo) {
+        const nextUrl = buildVdoUrl();
+        if (vdoFrame.src !== nextUrl) vdoFrame.src = nextUrl;
+      }
+    }
+
+    document.getElementById("btn-apply-stream").onclick = () => {
+      prefs.streamId = streamInput.value.trim() || "cyberrover5";
+      streamInput.blur();
+      savePrefs();
+      applyPrefsToUi(true);
+    };
+
+    streamInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("btn-apply-stream").click();
+    });
+
+    btnCodec.onclick = () => { prefs.codec = (prefs.codec === "vp8" ? "h264" : "vp8"); savePrefs(); applyPrefsToUi(true); };
+    btnBitrate.onclick = () => { prefs.bitrate = (Number(prefs.bitrate) === 500 ? 1000 : 500); savePrefs(); applyPrefsToUi(true); };
+    btnStats.onclick = () => { prefs.stats = !prefs.stats; savePrefs(); applyPrefsToUi(true); };
+    btnRotate.onclick = () => { prefs.rotate = (prefs.rotate + 90) % 360; savePrefs(); applyPrefsToUi(true); };
+
+    document.getElementById("btn-fullscreen").onclick = () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => { });
+      } else {
+        document.exitFullscreen().catch(() => { });
+      }
+    };
+
+    function sendAction(action) {
+      fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      }).catch(() => { });
+    }
+
+    /* ---------- Real VDO.Ninja Video Latency Query via postMessage ---------- */
+    let lastVideoLatencyMs = 0;
+    let lastVideoStatsTs = 0;
+
+    function extractLatencyMs(obj, depth = 0) {
+      if (!obj || typeof obj !== "object" || depth > 5) return null;
+      if (typeof obj.currentRoundTripTime === "number" && obj.currentRoundTripTime > 0) {
+        return obj.currentRoundTripTime * 1000.0;
+      }
+      if (typeof obj.rtt === "number" && obj.rtt > 0) {
+        return obj.rtt < 10 ? obj.rtt * 1000.0 : obj.rtt;
+      }
+      if (typeof obj.jitterBufferDelay === "number" && typeof obj.jitterBufferEmittedCount === "number" && obj.jitterBufferEmittedCount > 0) {
+        return (obj.jitterBufferDelay / obj.jitterBufferEmittedCount) * 1000.0;
+      }
+      for (const k of Object.keys(obj)) {
+        const res = extractLatencyMs(obj[k], depth + 1);
+        if (res !== null) return res;
+      }
+      return null;
+    }
+
+    window.addEventListener("message", (ev) => {
+      if (ev.source !== vdoFrame.contentWindow) return;
+      const ms = extractLatencyMs(ev.data);
+      if (ms !== null && isFinite(ms) && ms > 0) {
+        lastVideoLatencyMs = ms;
+        lastVideoStatsTs = performance.now();
+      }
+    });
+
+    setInterval(() => {
+      try {
+        if (vdoFrame.contentWindow) {
+          vdoFrame.contentWindow.postMessage({ getStats: true, cib: "cyberrover_stats" }, "*");
+        }
+      } catch (_) { }
+      if (performance.now() - lastVideoStatsTs > 3000) {
+        lastVideoLatencyMs = 0;
+      }
+      document.getElementById("vid-lat").textContent =
+        lastVideoLatencyMs > 0 ? `${Math.round(lastVideoLatencyMs)} ms` : "0 ms";
+    }, 1000);
+
+    /* ---------- Trapezium Left-Motor Rolling Current History ---------- */
+    const IL_SAMPLES = 44;
+    const ilHistory = new Array(IL_SAMPLES).fill(0);
+    const ilLine = document.getElementById("il-line");
+    const ilArea = document.getElementById("il-area");
+
+    function pushIlGraph(amps) {
+      ilHistory.shift();
+      ilHistory.push(Math.max(0, amps));
+      const w = 220;
+      const h = 62;
+      const maxA = 15.0;
+      const pts = [];
+      for (let i = 0; i < IL_SAMPLES; i++) {
+        const x = (i / (IL_SAMPLES - 1)) * w;
+        const ratio = Math.min(1, ilHistory[i] / maxA);
+        const y = h - ratio * (h - 4);
+        pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      ilLine.setAttribute("points", pts.join(" "));
+      ilArea.setAttribute("points", `0,${h} ${pts.join(" ")} ${w},${h}`);
+
+      const strokeColor = amps >= 10.0 ? "#e11d48" : (amps >= 6.0 ? "#ffbe0b" : "#38bdf8");
+      ilLine.setAttribute("stroke", strokeColor);
+    }
+
+    function fmtMMSS(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const mm = String(Math.floor(s / 60)).padStart(2, "0");
+      const ss = String(s % 60).padStart(2, "0");
+      return `${mm}:${ss}`;
+    }
+
+    function fmtMMSSTenth(sec) {
+      const clamped = Math.max(0, sec);
+      const whole = Math.floor(clamped);
+      const tenth = Math.floor((clamped - whole) * 10);
+      const mm = String(Math.floor(whole / 60)).padStart(2, "0");
+      const ss = String(whole % 60).padStart(2, "0");
+      return `${mm}:${ss}.${tenth}`;
+    }
+
+    function updateHud(d) {
+      const online = !!d.online;
+
+      // Top-Left: Link, Input, Motor PWM
+      document.getElementById("tl-link-name").textContent = d.link_label || "LINK";
+      document.getElementById("tl-input").textContent = d.ares ? `ARES [S${d.ares_slot}]` : d.source;
+      const lp = online ? d.l_pwm : 0;
+      const rp = online ? d.r_pwm : 0;
+      document.getElementById("tl-pwm").textContent =
+        `L ${lp >= 0 ? "+" : ""}${lp} | R ${rp >= 0 ? "+" : ""}${rp}`;
+
+      // Top-Center: Trapezoid Speed Bar & Gear System
+      const spd = online ? (d.speed_kmh || 0) : 0;
+      document.getElementById("speed-val").textContent = spd.toFixed(1);
+      const spdPct = Math.min(100, Math.max(0, (spd / 11.31) * 100));
+      const speedFill = document.getElementById("speed-trap-fill");
+      speedFill.style.width = `${spdPct.toFixed(1)}%`;
+      speedFill.classList.toggle("turbo-active", online && !!d.turbo);
+
+      document.getElementById("gear-num").textContent = `G${d.gear}`;
+      document.getElementById("gear-name").textContent = (d.gear_desc || "").toUpperCase();
+      document.getElementById("turbo-tag").classList.toggle("active", online && !!d.turbo);
+
+      // Critical Alert Strip (only when active)
+      const alerts = [];
+      if (online && (d.flags & 0x04)) alerts.push("BROWNOUT REBOOT");
+      if (online && (d.flags & 0x02)) alerts.push("LOW BATTERY");
+      if (online && (d.flags & 0x01)) alerts.push("HIGH LOAD >10A");
+      if (!online && d.sent > 20) alerts.push("NO RADIO ACK — 0V BRAKE LOCK");
+      const banner = document.getElementById("alert-banner");
+      if (alerts.length > 0) {
+        banner.style.display = "block";
+        banner.textContent = alerts.join("  |  ");
+      } else {
+        banner.style.display = "none";
+      }
+
+      // Top-Right: Battery Voltage (strictly 0.00V when offline/unavailable)
+      const batEl = document.getElementById("bat-val");
+      const batBar = document.getElementById("bat-bar");
+      if (!online || !d.battery_v || d.battery_v <= 0.01) {
+        batEl.textContent = "0.00V";
+        batEl.style.color = "#ffffff";
+        batBar.style.width = "0%";
+      } else {
+        const vbat = d.battery_v;
+        batEl.textContent = `${vbat.toFixed(2)}V`;
+        let batPct = 0;
+        if (vbat > 13.0) {
+          batPct = Math.max(0, Math.min(100, ((vbat - 12.8) / (16.8 - 12.8)) * 100));
+        } else {
+          batPct = Math.max(0, Math.min(100, ((vbat - 9.6) / (12.6 - 9.6)) * 100));
+        }
+        batBar.style.width = `${batPct.toFixed(1)}%`;
+        const col = (batPct < 22 || (d.flags & 0x02)) ? "#e11d48" : (batPct < 45 ? "#ffbe0b" : "#22c55e");
+        batBar.style.backgroundColor = col;
+        batEl.style.color = col;
+      }
+
+      // Top-Right: Online & Moving Timers
+      document.getElementById("timer-online").textContent = fmtMMSS(d.online_sec || 0);
+      document.getElementById("timer-moving").textContent = fmtMMSSTenth(d.moving_sec || 0);
+
+      // Top-Right: Link ACK + Control RTT
+      const chip = document.getElementById("link-chip");
+      chip.textContent = online ? "ONLINE" : "NO ACK";
+      chip.className = `status-chip ${online ? "online" : "offline"}`;
+      document.getElementById("ack-counts").textContent = `ACK ${d.acks || 0} / ${d.sent || 0}`;
+      document.getElementById("ctrl-rtt").textContent =
+        online ? `${(d.rtt_avg || 0).toFixed(1)} ms` : "0.0 ms";
+
+      // Bottom-Left: Left Motor IL Trapezium Graph
+      const il = online ? (d.il || 0) : 0;
+      document.getElementById("il-val").textContent = `${il.toFixed(2)} A`;
+      document.getElementById("il-pwm").textContent = `PWM ${lp >= 0 ? "+" : ""}${lp}`;
+      pushIlGraph(il);
+      const ilPct = Math.min(100, (il / 15.0) * 100);
+      const ilBar = document.getElementById("il-trap-bar");
+      ilBar.style.width = `${ilPct.toFixed(1)}%`;
+      ilBar.style.background = il >= 10.0
+        ? "linear-gradient(90deg, #ff7b00, #e11d48)"
+        : "linear-gradient(90deg, #38bdf8, #22c55e)";
+
+      // Bottom-Right: Right Motor IR 90-Degree Vertical Bar
+      const ir = online ? (d.ir || 0) : 0;
+      document.getElementById("ir-val").textContent = `${ir.toFixed(2)} A`;
+      document.getElementById("ir-pwm").textContent = `PWM ${rp >= 0 ? "+" : ""}${rp}`;
+      document.getElementById("cur-total").textContent = `TOT ${(il + ir).toFixed(2)} A`;
+      const irPct = Math.min(100, (ir / 15.0) * 100);
+      document.getElementById("ir-vbar-fill").style.height = `${irPct.toFixed(1)}%`;
+
+      // Bottom-Center: Pro B&W Fixed Toggles
+      const btnLights = document.getElementById("btn-lights");
+      btnLights.textContent = d.police ? "LED POLICE" : `LED ${d.light_label}`;
+      btnLights.classList.toggle("active", d.light_mode > 0 || d.police);
+
+      const btnHorn = document.getElementById("btn-horn");
+      btnHorn.textContent = d.horn_label || "HORN";
+      btnHorn.classList.toggle("active", !!d.horn_active);
+
+      document.getElementById("btn-police").classList.toggle("active", !!d.police);
+
+      const btnRev = document.getElementById("btn-rev");
+      btnRev.textContent = `REV ${d.rev_beep ? "ON" : "OFF"}`;
+      btnRev.classList.toggle("active", !!d.rev_beep);
+    }
+
+    // Boot
+    applyPrefsToUi(true);
+
+    const es = new EventSource("/events");
+    es.onmessage = (ev) => {
+      try { updateHud(JSON.parse(ev.data)); } catch (_) { }
+    };
+    es.addEventListener("disconnected", () => {
+      document.getElementById("disconnect-overlay").style.display = "flex";
+      es.close();
+      setTimeout(() => { try { window.close(); } catch (_) { } }, 1200);
+    });
+    es.onerror = () => {
+      fetch("/api/ping").catch(() => {
+        document.getElementById("disconnect-overlay").style.display = "flex";
+      });
+    };
+  </script>
+</body>
+
+</html>

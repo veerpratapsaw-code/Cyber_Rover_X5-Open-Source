@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CyberRover X5 — Unified FPV & Telemetry Cockpit</title>
+  <style>
+    :root {
+      --bg-card: rgba(10, 14, 24, 0.80);
+      --border-card: rgba(0, 229, 255, 0.45);
+      --border-w: 2px;
+      --text-main: #f8fafc;
+      --text-dim: #94a3b8;
+      --accent: #00e5ff;
+      --ok: #00e676;
+      --warn: #ffb300;
+      --danger: #ff1744;
+      --bar-bg: rgba(255, 255, 255, 0.14);
+      --btn-bg: rgba(15, 23, 42, 0.90);
+      --btn-text: #f8fafc;
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+    }
+
+    body.sunlight {
+      --bg-card: rgba(255, 255, 255, 0.94);
+      --border-card: #000000;
+      --border-w: 3px;
+      --text-main: #000000;
+      --text-dim: #1e293b;
+      --accent: #0044cc;
+      --ok: #008a2e;
+      --warn: #c25e00;
+      --danger: #cc0000;
+      --bar-bg: #cbd5e1;
+      --btn-bg: #ffffff;
+      --btn-text: #000000;
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      color: var(--text-main);
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    }
+
+    /* Fullscreen VDO.Ninja Video Layer */
+    #video-layer {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      background: #05070c;
+      z-index: 1;
+    }
+
+    #vdo-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* HUD Overlay Container */
+    #hud-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .row.bottom {
+      align-items: flex-end;
+    }
+
+    .card {
+      pointer-events: auto;
+      background: var(--bg-card);
+      border: var(--border-w) solid var(--border-card);
+      border-radius: 14px;
+      padding: 12px 16px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(6px);
+      min-width: 270px;
+      transition: opacity 0.15s ease;
+    }
+
+    body.sunlight .card {
+      backdrop-filter: none;
+    }
+
+    .card.hidden-hud {
+      display: none !important;
+    }
+
+    .label {
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+
+    .big-val {
+      font-size: 40px;
+      font-weight: 900;
+      line-height: 1.05;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+
+    .med-val {
+      font-size: 24px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sub-val {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Status Pills */
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 900;
+      letter-spacing: 0.04em;
+      border: 2px solid transparent;
+    }
+
+    .pill.ok {
+      background: var(--ok);
+      color: #ffffff;
+    }
+
+    .pill.danger {
+      background: var(--danger);
+      color: #ffffff;
+      animation: pulseAlert 0.7s infinite alternate;
+    }
+
+    .pill.warn {
+      background: var(--warn);
+      color: #000000;
+    }
+
+    .pill.neutral {
+      background: var(--bar-bg);
+      color: var(--text-main);
+      border-color: var(--border-card);
+    }
+
+    body.sunlight .pill.ok {
+      background: #009933;
+      color: #ffffff;
+      border-color: #000000;
+    }
+
+    body.sunlight .pill.danger {
+      background: #dc2626;
+      color: #ffffff;
+      border-color: #000000;
+    }
+
+    /* Progress Bars */
+    .bar-track {
+      width: 100%;
+      height: 16px;
+      background: var(--bar-bg);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 2px solid var(--border-card);
+      margin: 6px 0;
+    }
+
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--ok);
+      transition: width 0.08s linear, background-color 0.15s ease;
+    }
+
+    /* Center Top Toolbar + Critical Alert */
+    #top-center {
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      max-width: 560px;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-card);
+      border: var(--border-w) solid var(--border-card);
+      border-radius: 12px;
+      padding: 6px 10px;
+      box-shadow: var(--shadow);
+    }
+
+    .btn, .stream-input {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 800;
+      border-radius: 8px;
+      border: 2px solid var(--border-card);
+      background: var(--btn-bg);
+      color: var(--btn-text);
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+
+    .btn:hover {
+      filter: brightness(1.12);
+    }
+
+    .btn.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    body.sunlight .btn.active {
+      background: #000000;
+      color: #ffffff;
+    }
+
+    .stream-input {
+      width: 125px;
+      cursor: text;
+    }
+
+    #alert-banner {
+      display: none;
+      width: 100%;
+      text-align: center;
+      padding: 10px 18px;
+      border-radius: 12px;
+      font-size: 20px;
+      font-weight: 900;
+      letter-spacing: 0.05em;
+      background: #dc2626;
+      color: #ffffff;
+      border: 3px solid #ffffff;
+      box-shadow: 0 0 24px rgba(220, 38, 38, 0.85);
+      animation: pulseAlert 0.55s infinite alternate;
+    }
+
+    body.sunlight #alert-banner {
+      border-color: #000000;
+    }
+
+    @keyframes pulseAlert {
+      from { transform: scale(1); opacity: 1; }
+      to   { transform: scale(1.02); opacity: 0.86; }
+    }
+
+    /* Speedometer Gauge */
+    .speed-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    svg.gauge {
+      width: 136px;
+      height: 88px;
+      overflow: visible;
+    }
+
+    .gauge-bg {
+      fill: none;
+      stroke: var(--bar-bg);
+      stroke-width: 14;
+      stroke-linecap: round;
+    }
+
+    .gauge-fg {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 14;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.08s linear, stroke 0.15s ease;
+    }
+
+    /* Bi-directional Motor PWM Bars */
+    .motor-row {
+      display: grid;
+      grid-template-columns: 24px 1fr 64px;
+      align-items: center;
+      gap: 8px;
+      margin: 5px 0;
+    }
+
+    .bi-track {
+      position: relative;
+      height: 16px;
+      background: var(--bar-bg);
+      border: 2px solid var(--border-card);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bi-center {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: var(--text-main);
+      opacity: 0.6;
+      z-index: 2;
+    }
+
+    .bi-fill {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      background: var(--ok);
+      transition: left 0.05s linear, width 0.05s linear, background-color 0.1s ease;
+    }
+
+    /* Interactive Mini Controls */
+    .mini-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Disconnected Curtain */
+    #disconnect-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(15, 0, 0, 0.85);
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      text-align: center;
+      padding: 24px;
+    }
+
+    #disconnect-overlay h1 {
+      font-size: 42px;
+      font-weight: 900;
+      color: #ff4444;
+      margin-bottom: 10px;
+    }
+
+    #disconnect-overlay p {
+      font-size: 20px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <!-- Fullscreen VDO.Ninja Video -->
+  <div id="video-layer">
+    <iframe
+      id="vdo-frame"
+      allow="autoplay; camera; microphone; fullscreen; picture-in-picture"
+      allowfullscreen>
+    </iframe>
+  </div>
+
+  <!-- High-Contrast Telemetry HUD -->
+  <div id="hud-layer">
+    <!-- TOP ROW -->
+    <div class="row top">
+      <!-- Top-Left: Link, RTT, Input -->
+      <div class="card hud-pod" id="pod-link">
+        <div class="label">Radio Link &amp; Control</div>
+        <div class="pill-row" style="margin-bottom: 8px;">
+          <span id="link-pill" class="pill danger">SEARCHING</span>
+          <span id="source-pill" class="pill neutral">IDLE</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px;">
+          <div>
+            <div class="label" style="margin-bottom:0;">RTT Latency</div>
+            <div id="rtt-avg" class="big-val" style="font-size:34px;">0.0 ms</div>
+          </div>
+          <div style="text-align:right;">
+            <div id="rtt-minmax" class="sub-val">Min 0.0 / Max 0.0</div>
+            <div id="pkt-count" class="sub-val">ACKs: 0</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top-Center: Quick Toolbar + Critical Alerts -->
+      <div id="top-center">
+        <div class="toolbar">
+          <input id="stream-id" class="stream-input" type="text" value="cyberrover5" title="VDO.Ninja Stream ID" />
+          <button class="btn" id="btn-apply-stream" title="Reload VDO.Ninja stream">LOAD</button>
+          <button class="btn" id="btn-sunlight" title="Toggle Outdoor 200-nit High-Contrast Mode">SUNLIGHT: OFF</button>
+          <button class="btn" id="btn-stats" title="Toggle VDO.Ninja Stats Overlay">STATS: OFF</button>
+          <button class="btn" id="btn-rotate" title="Rotate Video Stream">ROT: 0°</button>
+          <button class="btn" id="btn-hide-hud" title="Toggle HUD Visibility">HUD: ON</button>
+          <button class="btn" id="btn-fullscreen" title="Fullscreen (F11)">FULL</button>
+        </div>
+        <div id="alert-banner">ALERT</div>
+      </div>
+
+      <!-- Top-Right: Battery & Current -->
+      <div class="card hud-pod" id="pod-power">
+        <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:16px;">
+          <div>
+            <div class="label">Rover Battery</div>
+            <div id="bat-val" class="big-val">--.--V</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="label">Total Current</div>
+            <div id="cur-total" class="big-val" style="font-size:34px;">0.0 A</div>
+          </div>
+        </div>
+        <div class="bar-track">
+          <div id="bat-bar" class="bar-fill"></div>
+        </div>
+        <div class="bar-track" style="height:12px;">
+          <div id="cur-bar" class="bar-fill"></div>
+        </div>
+        <div style="display:flex; justify-content:space-between;" class="sub-val">
+          <span id="cur-left">L: 0.00 A</span>
+          <span id="cur-right">R: 0.00 A</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM ROW -->
+    <div class="row bottom">
+      <!-- Bottom-Left: Speedometer & Gear -->
+      <div class="card hud-pod" id="pod-speed">
+        <div class="label">Speed &amp; Gearbox</div>
+        <div class="speed-wrap">
+          <svg class="gauge" viewBox="0 0 140 90">
+            <!-- Semicircle radius 54, center (70, 74), arc len ~169.65 -->
+            <path class="gauge-bg" d="M 16 74 A 54 54 0 0 1 124 74" />
+            <path id="speed-arc" class="gauge-fg" d="M 16 74 A 54 54 0 0 1 124 74"
+                  stroke-dasharray="169.65" stroke-dashoffset="169.65" />
+          </svg>
+          <div>
+            <div id="speed-val" class="big-val">0.0</div>
+            <div class="sub-val" style="margin-bottom:6px;">km/h (max 11.3)</div>
+            <div class="pill-row">
+              <button class="btn" onclick="sendAction('gear_down')">G-</button>
+              <span id="gear-badge" class="pill neutral">G5 / 9</span>
+              <button class="btn" onclick="sendAction('gear_up')">G+</button>
+              <span id="turbo-pill" class="pill neutral" style="display:none;">TURBO!</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Right: Differential Drive & Aux Lights/Horn -->
+      <div class="card hud-pod" id="pod-drive" style="min-width: 320px;">
+        <div class="label">Drivetrain &amp; Aux Systems</div>
+        <div class="motor-row">
+          <span class="sub-val">L</span>
+          <div class="bi-track">
+            <div class="bi-center"></div>
+            <div id="pwm-l-bar" class="bi-fill"></div>
+          </div>
+          <span id="pwm-l-val" class="sub-val" style="text-align:right;">+0</span>
+        </div>
+        <div class="motor-row">
+          <span class="sub-val">R</span>
+          <div class="bi-track">
+            <div class="bi-center"></div>
+            <div id="pwm-r-bar" class="bi-fill"></div>
+          </div>
+          <span id="pwm-r-val" class="sub-val" style="text-align:right;">+0</span>
+        </div>
+        <div class="mini-actions">
+          <button class="btn" id="btn-lights" onclick="sendAction('cycle_light')">LED: OFF</button>
+          <button class="btn" id="btn-horn" onclick="sendAction('cycle_horn')">HORN: DEFAULT</button>
+          <button class="btn" id="btn-police" onclick="sendAction('toggle_police')">POLICE</button>
+          <button class="btn" id="btn-rev" onclick="sendAction('toggle_rev_beep')">REV-BEEP: ON</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Disconnect Overlay -->
+  <div id="disconnect-overlay">
+    <h1>USB DONGLE DISCONNECTED</h1>
+    <p>ESP32 Ground Station was unplugged or cockpit closed.</p>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "cyberrover_x5_hud_prefs_v1";
+    const prefs = Object.assign({
+      streamId: "cyberrover5",
+      sunlight: false,
+      stats: false,
+      rotate: 0,
+      hudHidden: false
+    }, JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"));
+
+    function savePrefs() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    }
+
+    const vdoFrame = document.getElementById("vdo-frame");
+    const streamInput = document.getElementById("stream-id");
+    const btnSunlight = document.getElementById("btn-sunlight");
+    const btnStats = document.getElementById("btn-stats");
+    const btnRotate = document.getElementById("btn-rotate");
+    const btnHideHud = document.getElementById("btn-hide-hud");
+
+    function buildVdoUrl() {
+      const id = encodeURIComponent((prefs.streamId || "cyberrover5").trim());
+      let url = `https://vdo.ninja/?view=${id}&lowlatency&buffer=0&noaudio&codec=h264&videobitrate=1000`;
+      if (prefs.stats) url += "&stats";
+      if (prefs.rotate && prefs.rotate !== 0) url += `&rotatewindow=${prefs.rotate}`;
+      return url;
+    }
+
+    function applyPrefsToUi(reloadVideo) {
+      streamInput.value = prefs.streamId;
+      document.body.classList.toggle("sunlight", !!prefs.sunlight);
+      btnSunlight.textContent = prefs.sunlight ? "SUNLIGHT: ON" : "SUNLIGHT: OFF";
+      btnSunlight.classList.toggle("active", !!prefs.sunlight);
+
+      btnStats.textContent = prefs.stats ? "STATS: ON" : "STATS: OFF";
+      btnStats.classList.toggle("active", !!prefs.stats);
+
+      btnRotate.textContent = `ROT: ${prefs.rotate}°`;
+
+      document.querySelectorAll(".hud-pod").forEach(el => {
+        el.classList.toggle("hidden-hud", !!prefs.hudHidden);
+      });
+      btnHideHud.textContent = prefs.hudHidden ? "HUD: OFF" : "HUD: ON";
+
+      if (reloadVideo) {
+        const nextUrl = buildVdoUrl();
+        if (vdoFrame.src !== nextUrl) vdoFrame.src = nextUrl;
+      }
+    }
+
+    document.getElementById("btn-apply-stream").onclick = () => {
+      prefs.streamId = streamInput.value.trim() || "cyberrover5";
+      streamInput.blur();
+      savePrefs();
+      applyPrefsToUi(true);
+    };
+    streamInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("btn-apply-stream").click();
+    });
+
+    btnSunlight.onclick = () => { prefs.sunlight = !prefs.sunlight; savePrefs(); applyPrefsToUi(false); };
+    btnStats.onclick = () => { prefs.stats = !prefs.stats; savePrefs(); applyPrefsToUi(true); };
+    btnRotate.onclick = () => { prefs.rotate = (prefs.rotate + 90) % 360; savePrefs(); applyPrefsToUi(true); };
+    btnHideHud.onclick = () => { prefs.hudHidden = !prefs.hudHidden; savePrefs(); applyPrefsToUi(false); };
+
+    document.getElementById("btn-fullscreen").onclick = () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+
+    function sendAction(action) {
+      fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      }).catch(() => {});
+    }
+
+    function updateBiBar(el, val) {
+      const pct = Math.min(100, Math.abs(val) / 255 * 100) * 0.5;
+      if (val >= 0) {
+        el.style.left = "50%";
+        el.style.width = `${pct}%`;
+        el.style.backgroundColor = "var(--ok)";
+      } else {
+        el.style.left = `${50 - pct}%`;
+        el.style.width = `${pct}%`;
+        el.style.backgroundColor = "var(--warn)";
+      }
+    }
+
+    function updateHud(d) {
+      // Link & RTT
+      const linkPill = document.getElementById("link-pill");
+      if (d.online) {
+        linkPill.textContent = "ONLINE";
+        linkPill.className = "pill ok";
+      } else {
+        linkPill.textContent = "NO ACK";
+        linkPill.className = "pill danger";
+      }
+
+      const srcPill = document.getElementById("source-pill");
+      srcPill.textContent = d.ares ? `ARES [S${d.ares_slot}]` : d.source;
+      srcPill.className = d.ares ? "pill ok" : "pill neutral";
+
+      document.getElementById("rtt-avg").textContent = `${d.rtt_avg.toFixed(1)} ms`;
+      document.getElementById("rtt-minmax").textContent = `Min ${d.rtt_min.toFixed(1)} / Max ${d.rtt_max.toFixed(1)}`;
+      document.getElementById("pkt-count").textContent = `Sent: ${d.sent} | ACKs: ${d.acks}`;
+
+      // Battery & Current
+      document.getElementById("bat-val").textContent = d.battery;
+      const vbat = d.battery_v || 0;
+      let batPct = 0;
+      if (vbat > 13.0) {
+        batPct = Math.max(0, Math.min(100, ((vbat - 12.8) / (16.8 - 12.8)) * 100));
+      } else {
+        batPct = Math.max(0, Math.min(100, ((vbat - 9.6) / (12.6 - 9.6)) * 100));
+      }
+      const batBar = document.getElementById("bat-bar");
+      batBar.style.width = `${batPct}%`;
+      batBar.style.backgroundColor = (batPct < 22 || (d.flags & 0x02)) ? "var(--danger)" : (batPct < 45 ? "var(--warn)" : "var(--ok)");
+
+      const totA = d.total_a;
+      document.getElementById("cur-total").textContent = `${totA.toFixed(1)} A`;
+      document.getElementById("cur-left").textContent = `L: ${d.il.toFixed(2)} A`;
+      document.getElementById("cur-right").textContent = `R: ${d.ir.toFixed(2)} A`;
+      const curBar = document.getElementById("cur-bar");
+      curBar.style.width = `${Math.min(100, (totA / 15.0) * 100)}%`;
+      curBar.style.backgroundColor = totA >= 10.0 ? "var(--danger)" : (totA >= 6.0 ? "var(--warn)" : "var(--accent)");
+
+      // Critical Alert Banner
+      const alerts = [];
+      if (d.flags & 0x04) alerts.push("BROWNOUT REBOOT!");
+      if (d.flags & 0x02) alerts.push("LOW BATTERY!");
+      if (d.flags & 0x01) alerts.push("HIGH LOAD (>10A)!");
+      if (!d.online && d.sent > 20) alerts.push("NO RADIO ACK — 0V BRAKE LOCK");
+      const banner = document.getElementById("alert-banner");
+      if (alerts.length > 0) {
+        banner.style.display = "block";
+        banner.textContent = alerts.join("  |  ");
+      } else {
+        banner.style.display = "none";
+      }
+
+      // Speedometer & Gear
+      document.getElementById("speed-val").textContent = d.speed_kmh.toFixed(1);
+      const maxArc = 169.65;
+      const spdRatio = Math.min(1, Math.max(0, d.speed_kmh / 11.31));
+      const arcEl = document.getElementById("speed-arc");
+      arcEl.style.strokeDashoffset = (maxArc * (1 - spdRatio)).toFixed(2);
+      arcEl.style.stroke = d.turbo ? "var(--danger)" : "var(--accent)";
+
+      document.getElementById("gear-badge").textContent = `G${d.gear} / 9 · ${d.gear_desc}`;
+      const turboPill = document.getElementById("turbo-pill");
+      if (d.turbo) {
+        turboPill.style.display = "inline-flex";
+        turboPill.className = "pill danger";
+      } else {
+        turboPill.style.display = "none";
+      }
+
+      // Motors & Aux
+      document.getElementById("pwm-l-val").textContent = (d.l_pwm >= 0 ? "+" : "") + d.l_pwm;
+      document.getElementById("pwm-r-val").textContent = (d.r_pwm >= 0 ? "+" : "") + d.r_pwm;
+      updateBiBar(document.getElementById("pwm-l-bar"), d.l_pwm);
+      updateBiBar(document.getElementById("pwm-r-bar"), d.r_pwm);
+
+      const btnLights = document.getElementById("btn-lights");
+      btnLights.textContent = d.police ? "LED: POLICE" : `LED: ${d.light_label}`;
+      btnLights.classList.toggle("active", d.light_mode > 0 || d.police);
+
+      const btnHorn = document.getElementById("btn-horn");
+      btnHorn.textContent = `HORN: ${d.horn_label}`;
+      btnHorn.classList.toggle("active", d.horn_active);
+
+      const btnPolice = document.getElementById("btn-police");
+      btnPolice.classList.toggle("active", d.police);
+
+      const btnRev = document.getElementById("btn-rev");
+      btnRev.textContent = `REV-BEEP: ${d.rev_beep ? "ON" : "OFF"}`;
+      btnRev.classList.toggle("active", d.rev_beep);
+    }
+
+    // Boot HUD
+    applyPrefsToUi(true);
+
+    const es = new EventSource("/events");
+    es.onmessage = (ev) => {
+      try { updateHud(JSON.parse(ev.data)); } catch (_) {}
+    };
+    es.addEventListener("disconnected", () => {
+      document.getElementById("disconnect-overlay").style.display = "flex";
+      es.close();
+      setTimeout(() => { try { window.close(); } catch (_) {} }, 1200);
+    });
+    es.onerror = () => {
+      // Wait briefly before showing disconnect if server shut down cleanly
+      fetch("/api/ping").catch(() => {
+        document.getElementById("disconnect-overlay").style.display = "flex";
+      });
+    };
+  </script>
+</body>
+</html>

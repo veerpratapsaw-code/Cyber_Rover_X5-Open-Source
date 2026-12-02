@@ -66,8 +66,9 @@ if not exist "%SCRIPT_PATH%" (
 if %errorlevel% neq 0 (
     echo.
     echo [!] Cockpit session closed with exit code %errorlevel%.
+    echo.
+    echo Press any key to exit this window...
+    pause >nul
 )
 
-echo.
-echo Press any key to exit this window...
-pause >nul
+exit /b 0

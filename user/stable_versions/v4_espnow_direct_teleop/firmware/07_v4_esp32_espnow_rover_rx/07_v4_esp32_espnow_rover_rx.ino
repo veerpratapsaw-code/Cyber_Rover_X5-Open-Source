@@ -25,6 +25,7 @@
 #include <esp_wifi.h>
 #include <esp_err.h>
 #include <esp_idf_version.h>
+#include <esp_system.h>
 
 // --- Verified Rover Hardware Pinout ---
 #define PIN_LEFT_IS     34
@@ -36,13 +37,13 @@
 #define PIN_STATUS_LED  2
 #define PIN_AUX_LED     19    // 12V LED Headlights (via TIP122 + 1k)
 #define PIN_AUX_BUZZER  18    // 12V Passive Buzzer (via TIP122 + 1k)
-#define PIN_VBAT_ADC    36    // Optional 66k (33k+33k) + 10k divider on VP
+#define PIN_VBAT_ADC    36    // 66k/56k + 10k divider on VP
 
-// Flip to 'true' once you solder the 66k + 10k voltage divider onto GPIO 36 (VP)
-#define ENABLE_BATTERY_SENSE false
-#define VBAT_DIVIDER_RATIO   7.60f
+// Calibrated against Veer's real battery check: 13.1V readout with 6.5765 vs 10.8V real -> 5.422f
+#define ENABLE_BATTERY_SENSE true
+#define VBAT_DIVIDER_RATIO   5.422f
 
-// --- PWM Configuration (Motors & LED share 10 kHz; Buzzer gets isolated 2 kHz timer!) ---
+// --- PWM Configuration (10 kHz Motors & LED; GPIO 18 gets isolated tone synth + 0V detach) ---
 #define PWM_FREQ_HZ     10000
 #define PWM_RES_BITS    8
 #define CH_L_RPWM       0
@@ -54,10 +55,12 @@
 
 // --- Radio & Safety Configuration ---
 #define ESPNOW_CHANNEL       1
-#define FAILSAFE_TIMEOUT_MS  500
+#define FAILSAFE_TIMEOUT_MS  650
 
 uint8_t activePeerMAC[6] = { 0x08, 0xF9, 0xE0, 0x9D, 0xF1, 0xC4 };
 bool    peerAdded        = false;
+static bool brownoutBootAlert = false;
+static uint32_t bootTimestampMs = 0;
 
 // --- Powertrain Constants (Direct Zero-Lag Path + 15ms Polarity-Flip Guard) ---
 const uint32_t REVERSAL_DWELL_MS = 15;
@@ -94,6 +97,7 @@ static_assert(sizeof(GamerControlPacket) == 10, "GamerControlPacket must be 10 b
 static_assert(sizeof(RoverFeedbackPacket) == 18, "RoverFeedbackPacket must be 18 bytes");
 
 // --- Shared ISR / Loop Buffers ---
+portMUX_TYPE radioMux = portMUX_INITIALIZER_UNLOCKED;
 volatile GamerControlPacket rxPacket;
 volatile bool     newRadioPacket     = false;
 volatile uint32_t lastPacketMs       = 0;
@@ -131,7 +135,8 @@ static bool     prevPolicePursuit    = false;
 static uint32_t oneShotSoundUntil    = 0;
 static uint8_t  oneShotSoundType     = 0; // 1=Boot, 2=LinkRestored, 3=Pip
 static uint32_t oneShotSoundStart    = 0;
-static uint16_t lastToneFreq         = 0;
+static uint16_t lastToneFreq         = 0xFFFF;
+static bool     buzzerPwmAttached    = false;
 
 static uint32_t lastAdcTick          = 0;
 static uint32_t lastFeedbackTxTick   = 0;
@@ -164,6 +169,29 @@ void writePwm(uint8_t pin, uint8_t ch, uint8_t val) {
 void setBuzzerTone(uint16_t freqHz) {
   if (freqHz == lastToneFreq) return;
   lastToneFreq = freqHz;
+
+  if (freqHz == 0) {
+    if (buzzerPwmAttached) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+      ledcWriteTone(PIN_AUX_BUZZER, 0);
+      ledcWrite(PIN_AUX_BUZZER, 0);
+      ledcDetach(PIN_AUX_BUZZER);
+#else
+      ledcWriteTone(CH_AUX_BUZZER, 0);
+      ledcWrite(CH_AUX_BUZZER, 0);
+      ledcDetachPin(PIN_AUX_BUZZER);
+#endif
+      buzzerPwmAttached = false;
+    }
+    pinMode(PIN_AUX_BUZZER, OUTPUT);
+    digitalWrite(PIN_AUX_BUZZER, LOW);
+    return;
+  }
+
+  if (!buzzerPwmAttached) {
+    attachPwm(PIN_AUX_BUZZER, CH_AUX_BUZZER, 2000);
+    buzzerPwmAttached = true;
+  }
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
   ledcWriteTone(PIN_AUX_BUZZER, freqHz);
 #else
@@ -335,24 +363,24 @@ void updateLightsEngine(uint32_t now) {
 }
 
 // ==============================================================================
-// NON-BLOCKING 12V PASSIVE BUZZER SYNTHESIZER (GPIO 18)
+// NON-BLOCKING MULTI-TONE BUZZER SYNTHESIZER (GPIO 18 — HARD 0V DETACH ON SILENCE)
 // ==============================================================================
 void updateAudioEngine(uint32_t now) {
   // Priority 1: One-Shot System Chimes (Boot / Link / Light Pip)
   if ((int32_t)(oneShotSoundUntil - now) > 0) {
     uint32_t dt = now - oneShotSoundStart;
     if (oneShotSoundType == 1) {
-      if (dt < 100)      setBuzzerTone(1319);
-      else if (dt < 200) setBuzzerTone(1661);
-      else               setBuzzerTone(2093);
+      if (dt < 100)      setBuzzerTone(1480);
+      else if (dt < 200) setBuzzerTone(1865);
+      else               setBuzzerTone(2349);
       return;
     } else if (oneShotSoundType == 2) {
-      if (dt < 70)       setBuzzerTone(1850);
+      if (dt < 70)       setBuzzerTone(1950);
       else if (dt < 110) setBuzzerTone(0);
-      else               setBuzzerTone(2450);
+      else               setBuzzerTone(2550);
       return;
     } else {
-      setBuzzerTone(2200);
+      setBuzzerTone(2250);
       return;
     }
   }
@@ -361,19 +389,19 @@ void updateAudioEngine(uint32_t now) {
   if (!failsafeActive && (cmdPolicePursuit || cmdHornHold)) {
     uint8_t mode = cmdPolicePursuit ? 1 : cmdHornType;
     switch (mode) {
-      case 0: // Default Continuous Horn (Loud crisp resonant 2150 Hz continuous beep!)
-        setBuzzerTone(2150);
+      case 0: // Default Horn (Crisp resonant 2250 Hz continuous tone!)
+        setBuzzerTone(2250);
         return;
 
-      case 1: { // Police Sweeping Siren (X + D-Pad UP: 1300 Hz <-> 2600 Hz)
-        uint32_t p = now % 700;
-        uint16_t f = (p < 350) ? (1300 + (p * 1300) / 350) : (2600 - ((p - 350) * 1300) / 350);
+      case 1: { // Police Sweeping Siren (X + D-Pad UP: 1450 Hz <-> 2650 Hz)
+        uint32_t p = now % 680;
+        uint16_t f = (p < 340) ? (1450 + (p * 1200) / 340) : (2650 - ((p - 340) * 1200) / 340);
         setBuzzerTone(f);
         return;
       }
 
-      case 2: // European Hi-Lo Siren (X + D-Pad DOWN: 1450 Hz / 2150 Hz)
-        setBuzzerTone(((now / 260) % 2 == 0) ? 1450 : 2150);
+      case 2: // European Hi-Lo Siren (X + D-Pad DOWN: 1550 Hz / 2250 Hz)
+        setBuzzerTone(((now / 260) % 2 == 0) ? 1550 : 2250);
         return;
 
       case 3: { // Tactical Triple-Chirp Burst (X + D-Pad LEFT: 2650 Hz x3)
@@ -385,34 +413,34 @@ void updateAudioEngine(uint32_t now) {
 
       case 4: { // Show Fanfare Melody (X + D-Pad RIGHT)
         uint32_t p = now % 720;
-        if (p < 120)      setBuzzerTone(1319);
-        else if (p < 240) setBuzzerTone(1661);
-        else if (p < 360) setBuzzerTone(1976);
-        else if (p < 540) setBuzzerTone(2637);
+        if (p < 120)      setBuzzerTone(1480);
+        else if (p < 240) setBuzzerTone(1865);
+        else if (p < 360) setBuzzerTone(2217);
+        else if (p < 540) setBuzzerTone(2794);
         else              setBuzzerTone(0);
         return;
       }
     }
   }
 
-  // Priority 3: Low Battery Warning Alarm (when ENABLE_BATTERY_SENSE is true)
+  // Priority 3: Low Battery Warning Alarm (only when real >6.5V battery connected)
   bool isLowBat = false;
 #if ENABLE_BATTERY_SENSE
-  if (latestBatteryMv > 5000) {
+  if (latestBatteryMv > 6500) {
     isLowBat = (latestBatteryMv < 9900) || (latestBatteryMv > 12800 && latestBatteryMv < 13400);
   }
 #endif
   if (isLowBat) {
     uint32_t p = now % 1500;
     if (p < 80 || (p >= 160 && p < 240)) {
-      setBuzzerTone(2800);
+      setBuzzerTone(2650);
       return;
     }
   }
 
   // Priority 4: Auto Reverse Truck Beep (when reversing)
   if (!failsafeActive && cmdRevBeepEn && actualSpeedLeft < -25.0f && actualSpeedRight < -25.0f) {
-    setBuzzerTone(((now % 550) < 170) ? 1650 : 0);
+    setBuzzerTone(((now % 550) < 170) ? 1850 : 0);
     return;
   }
 
@@ -425,11 +453,28 @@ float readDriverCurrentAmps(uint8_t pin) {
   return (amps < 0.25f) ? 0.0f : amps;
 }
 
+static float    latestVbatPinVolts   = 0.0f;
+
+uint16_t sampleVbatPinMv() {
+  uint16_t s[8];
+  for (int i = 0; i < 8; i++) {
+    s[i] = (uint16_t)analogReadMilliVolts(PIN_VBAT_ADC);
+  }
+  for (int i = 0; i < 7; i++) {
+    for (int j = i + 1; j < 8; j++) {
+      if (s[j] < s[i]) { uint16_t t = s[i]; s[i] = s[j]; s[j] = t; }
+    }
+  }
+  uint32_t midSum = (uint32_t)s[2] + s[3] + s[4] + s[5];
+  return (uint16_t)(midSum / 4);
+}
+
 uint16_t readBatteryMv() {
 #if ENABLE_BATTERY_SENSE
-  float pinVolts = (float)analogReadMilliVolts(PIN_VBAT_ADC) / 1000.0f;
+  float pinVolts = (float)sampleVbatPinMv() / 1000.0f;
+  latestVbatPinVolts = pinVolts;
   uint16_t rawMv = (uint16_t)(pinVolts * VBAT_DIVIDER_RATIO * 1000.0f);
-  return (uint16_t)((latestBatteryMv * 0.80f) + (rawMv * 0.20f));
+  return (uint16_t)((latestBatteryMv * 0.85f) + (rawMv * 0.15f));
 #else
   return 12400;
 #endif
@@ -462,11 +507,13 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
 #endif
   if (len != sizeof(GamerControlPacket)) return;
 
+  portENTER_CRITICAL_ISR(&radioMux);
   memcpy((void *)&rxPacket, incomingData, sizeof(GamerControlPacket));
   for (int i = 0; i < 6; i++) incomingSrcMac[i] = src[i];
   lastPacketMs = millis();
   totalPacketsRx++;
   newRadioPacket = true;
+  portEXIT_CRITICAL_ISR(&radioMux);
 }
 
 void ensurePeerRegistered(const uint8_t *mac) {
@@ -511,12 +558,16 @@ void setup() {
   attachPwm(PIN_RIGHT_RPWM, CH_R_RPWM,  PWM_FREQ_HZ);
   attachPwm(PIN_RIGHT_LPWM, CH_R_LPWM,  PWM_FREQ_HZ);
   attachPwm(PIN_AUX_LED,    CH_AUX_LED, PWM_FREQ_HZ);
-  attachPwm(PIN_AUX_BUZZER, CH_AUX_BUZZER, 2000); // Distinct frequency -> separate timer!
   setBuzzerTone(0);
   writeMotorHardware(0, 0);
 
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
+
+#if ENABLE_BATTERY_SENSE
+  latestVbatPinVolts = (float)sampleVbatPinMv() / 1000.0f;
+  latestBatteryMv = (uint16_t)(latestVbatPinVolts * VBAT_DIVIDER_RATIO * 1000.0f);
+#endif
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
@@ -532,6 +583,10 @@ void setup() {
   esp_now_register_recv_cb(OnDataRecv);
   ensurePeerRegistered(activePeerMAC);
 
+  bootTimestampMs = millis();
+  esp_reset_reason_t rstReason = esp_reset_reason();
+  brownoutBootAlert = (rstReason == ESP_RST_BROWNOUT);
+
   // Trigger non-blocking bootup chime!
   triggerOneShotSound(1, 360);
 
@@ -540,7 +595,8 @@ void setup() {
   Serial.println(F("  CYBERROVER X5 — V4.4 ZERO-LATENCY DIRECT ROVER SUPERVISOR (30-PIN)  "));
   Serial.print(F("  Own STA MAC: "));
   Serial.print(WiFi.macAddress());
-  Serial.println(F(" | Direct Drive (0ms Ramp) | 921600 OTG | Audio + Lights"));
+  Serial.printf(" | ResetReason:%d%s\n", (int)rstReason, brownoutBootAlert ? " (BROWNOUT!)" : "");
+  Serial.println(F("  Direct Drive (0ms Ramp) | 921600 OTG | Audio + Lights"));
   Serial.println(F("======================================================================"));
 }
 
@@ -548,14 +604,17 @@ void loop() {
   uint32_t now = millis();
 
   if (newRadioPacket) {
-    newRadioPacket = false;
-
     GamerControlPacket pkt;
-    memcpy(&pkt, (const void *)&rxPacket, sizeof(pkt));
-
     uint8_t srcMac[6];
+    portENTER_CRITICAL(&radioMux);
+    newRadioPacket = false;
+    memcpy(&pkt, (const void *)&rxPacket, sizeof(pkt));
     for (int i = 0; i < 6; i++) srcMac[i] = incomingSrcMac[i];
-    ensurePeerRegistered(srcMac);
+    portEXIT_CRITICAL(&radioMux);
+
+    if (!peerAdded || memcmp(srcMac, activePeerMAC, 6) != 0) {
+      ensurePeerRegistered(srcMac);
+    }
 
     if (pkt.cmd_id <= 9) {
       if (failsafeActive) {
@@ -633,10 +692,13 @@ void loop() {
     uint8_t rFlags = 0;
     if ((filteredLeftCurrent + filteredRightCurrent) >= HIGH_LOAD_AMPS) rFlags |= 0x01;
 #if ENABLE_BATTERY_SENSE
-    if (latestBatteryMv > 5000 && ((latestBatteryMv < 9900) || (latestBatteryMv > 12800 && latestBatteryMv < 13400))) {
+    if (latestBatteryMv > 6500 && ((latestBatteryMv < 9900) || (latestBatteryMv > 12800 && latestBatteryMv < 13400))) {
       rFlags |= 0x02;
     }
 #endif
+    if (brownoutBootAlert && (now - bootTimestampMs < 8000)) {
+      rFlags |= 0x04;
+    }
 
     RoverFeedbackPacket fb;
     fb.ack_packet_id    = lastAckPacketId;
@@ -664,9 +726,11 @@ void loop() {
     if (failsafeActive) {
       Serial.print(F("[RX WAITING] My MAC: "));
       Serial.print(WiFi.macAddress());
-      Serial.printf(" | PKTS:%lu\n", (unsigned long)totalPacketsRx);
+      Serial.printf(" | BAT:%.2fV (Pin:%.3fV) | PKTS:%lu\n",
+                    latestBatteryMv / 1000.0f, latestVbatPinVolts, (unsigned long)totalPacketsRx);
     } else {
-      Serial.printf("[RX OK] L:%+4d (%.2fA) | R:%+4d (%.2fA) | Lgt:%u Hrn:%u\n",
+      Serial.printf("[RX OK] BAT:%.2fV (Pin:%.3fV) | L:%+4d (%.2fA) | R:%+4d (%.2fA) | Lgt:%u Hrn:%u\n",
+                    latestBatteryMv / 1000.0f, latestVbatPinVolts,
                     (int)actualSpeedLeft, filteredLeftCurrent,
                     (int)actualSpeedRight, filteredRightCurrent,
                     cmdLightMode, cmdHornType);

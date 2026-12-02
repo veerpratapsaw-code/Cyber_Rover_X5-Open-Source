@@ -2327,3 +2327,144 @@ Step 4.90: V4.4 Promoted to Stable Release & Synced to GitHub (November 30, 2026
   - Updated user/stable_versions/README.md and pushed all commits + tag v4.4-stable-espnow-direct to origin/main (github.com/veerpratapsaw-code/Cyber_Rover_X5-Open-Source.git).
   - Next Planned Milestone: Integrate FPV video stream (VDO.Ninja) and build fast graphical telemetry dashboard, then solder 66k + 10k battery divider on GPIO 36.
 ================================================================================
+Step 4.91: Battery Voltage Divider Soldered on GPIO 36 & Empirical Calibration (November 30, 2026): [COMPLETED & READY TO FLASH]
+  - Hardware Connected by Veer:
+    * Resistor divider wired onto 30-pin ESP32 GPIO 36 (VP) for live 3S/4S battery voltage sensing.
+    * Multimeter measurement: 11.18 V pack -> 1.70 V at GPIO 36 (empirical ratio = 11.18 / 1.70 = 6.5765f, vs ideal 66k+10k ratio 7.60f).
+  - Safety Limits (for 6.5765f empirical divider):
+    * Recommended linear ADC ceiling (2.50 V on GPIO 36): ~16.4 V (covers 3S 12.6V cleanly and 4S 16.8V at edge of linear curve).
+    * Hard 3.30 V pin ceiling on GPIO 36: ~21.7 V (do NOT exceed 4S / 16.8 V for safe margin).
+  - Firmware Updated (user/development/firmware/07_v4_esp32_espnow_rover_rx/07_v4_esp32_espnow_rover_rx.ino):
+    * Set ENABLE_BATTERY_SENSE = true and VBAT_DIVIDER_RATIO = 6.5765f (prevents false 4S low-bat alarm that 7.60f would have triggered at 12.92 V).
+    * Seeded initial 8-sample average in setup() and added BAT:%.2fV to 1 Hz Serial status logs.
+  - Phone Mounted on Rover: Ready for VDO.Ninja FPV test (Step 1) before internet OTG bridge setup.
+================================================================================
+Step 4.92: Shock-Disconnect Diagnosis & Link/Brownout Hardening (November 30, 2026): [COMPLETED & READY TO FLASH]
+  - Symptom Reported by Veer: Rover briefly disconnected during driving shocks and automatically reconnected itself.
+  - Firmware Fixes Applied:
+    1. Cross-Core Spinlocks (06 TX Dongle rxMux & 07 Rover RX radioMux): Eliminated Core 0 Wi-Fi callback vs Core 1 loop() torn reads of 10-byte/18-byte structs and MAC buffers.
+    2. Fast Unicast-to-Broadcast Recovery & 25 Hz Keepalive (06 TX Dongle):
+       - Added FAST_BROADCAST_FALLBACK_MS = 250 ms (was waiting 800 ms before dropping unicastLock) and immediate broadcast fallback if esp_now_send() fails under EMI/queue pressure.
+       - Raised idle keepalive from 100 ms (10 Hz) to 40 ms (25 Hz).
+    3. Failsafe Margin & Peer Lookup Optimization (07 Rover RX):
+       - Raised FAILSAFE_TIMEOUT_MS from 500 ms to 650 ms for bump/EMI tolerance.
+       - Only calls ensurePeerRegistered() when !peerAdded or MAC changes (removes 200 Hz NVS/peer table lookups).
+    4. Brownout Reboot Telemetry (07 Rover RX + pc_ground_station_cockpit.py):
+       - Captures esp_reset_reason() on boot; sets rover_flags bit 2 (0x04) for 8s after ESP_RST_BROWNOUT so PC HUD displays [BROWNOUT REBOOT!] and [LOW BAT!] alongside [HIGH LOAD!].
+  - Physical Shock Check Reminder: If [BROWNOUT REBOOT!] appears on a bump, check 1000uF 25V cap on ESP32 VIN-GND, tight XT60/5V buck wiring, and consider moving BTS7960 VCC/R_EN/L_EN from 5V to 3.3V.
+================================================================================
+Step 4.93: VBAT Empirical Calibration (5.422f + Trimmed Mean) & USB Unplug Auto-Quit (November 30, 2026): [COMPLETED & READY TO FLASH]
+  - Battery Voltage Fix (07_v4_esp32_espnow_rover_rx.ino):
+    * Empirical check: HUD showed 13.1 V with 6.5765f when real battery was 10.8 V (pin reading ~1.992 V).
+    * Updated VBAT_DIVIDER_RATIO = 5.422f (6.5765 * 10.8 / 13.1).
+    * Added 8-sample trimmed-mean ADC filter (sampleVbatPinMv(), drops top 2 & bottom 2 spikes) to remove GPIO 36 Wi-Fi spikes, plus Pin:%.3fV in Serial logs.
+    * New safe limit for 5.422f: 3S (12.6V -> 2.32V) 100% safe; 4S (16.8V -> 3.10V) near 3.30V ceiling; absolute max = 17.89V.
+  - USB Disconnect Auto-Quit (pc_ground_station_cockpit.py + LAUNCH_V3_COCKPIT.bat + LAUNCH_COCKPIT.bat):
+    * Caught serial.SerialException / OSError in both rx_worker() and main() TX write instead of swallowing them.
+    * Immediately closes serial port, restores winmm timer, and exits with code 0; .bat launchers now auto-close window on exit code 0 (pausing only on errors).
+================================================================================
+Step 4.94: VDO.Ninja Official Parameter Audit & Uncropped Low-Latency URLs (November 30, 2026): [COMPLETED]
+  - Root Causes of Previous VDO.Ninja Broken/Zoomed Viewport Fixed (verified against docs.vdo.ninja):
+    1. &cover=0 on viewer still triggered VDO.Ninja cover-crop mode -> REMOVED completely so video stays uncropped.
+    2. &quality=0 on sender actually requests 1080p (NOT lowest quality!) -> Replaced with &quality=2 (360p low-latency) or native 480p in landscape.
+    3. &latency=1 is invalid; real VDO.Ninja low-latency flag is &lowlatency (&buffer=0, noFEC, minimal jitter buffer).
+    4. Strict &fps=30 replaced with &maxframerate=60 (smooth 30-60 FPS without camera driver errors).
+    5. &audiodevice=0 disables mic capture on sender (eliminates A/V sync buffer lag & mic prompt).
+    6. Portrait-vs-Landscape digital crop: Phone MUST be rotated horizontally (Auto-Rotate ON) before camera starts (or use &forcelandscape if mounted vertically; use &rotatewindow=90/270 on viewer if sideways).
+  - Verified Production Links:
+    * Phone (Landscape): https://vdo.ninja/?push=cyberrover5&webcam&facing=back&quality=2&maxframerate=60&audiodevice=0&autostart
+    * Laptop (Viewer + Stats): https://vdo.ninja/?view=cyberrover5&lowlatency&buffer=0&noaudio&codec=h264&videobitrate=1000&stats
+================================================================================
+Step 4.95: Buzzer Continuous-Beep Diagnosis, 5V GPIO Safety Warning & Tone-Off Fix (November 30, 2026): [COMPLETED]
+  - Symptom: Buzzer beeped continuously even with 12V battery disconnected (USB 5V backfeeds ~4V through buck/VIN onto +12V bus, while TIP122 C-E short/miswiring or PWM latch grounds buzzer).
+  - Hard Safety Rule Recorded: NEVER connect buzzer + to 5V and - directly to an ESP32 GPIO pin (ESP32 GPIOs are 3.3V-only, NOT 5V-tolerant like Arduino Uno/Nano, and magnetic coils pull 100-300mA + back-EMF). Always switch 5V/12V buzzer through TIP122 + 1k base resistor + 1N4007 flyback diode.
+  - Firmware Hardening (07_v4_esp32_espnow_rover_rx.ino): Initialized lastToneFreq = 0xFFFF and forced ledcWrite(0) alongside ledcWriteTone(0) in setBuzzerTone(0) so GPIO 18 pulls cleanly to 0V at boot and silence.
+================================================================================
+Step 4.96: Active Buzzer Digital Pattern Engine Upgrade (November 30, 2026): [COMPLETED & READY TO FLASH]
+  - Confirmed Hardware: Rover buzzer on GPIO 18 is an ACTIVE buzzer (built-in oscillator), which sounded raspy/chopped under 2 kHz ledcWriteTone().
+  - Firmware Upgrade (07_v4_esp32_espnow_rover_rx.ino):
+    * Replaced ledcWriteTone() on GPIO 18 with clean digitalWrite() via setBuzzerActive(bool) so active buzzer gets 100% solid DC ON/OFF with 0.00V idle lock.
+    * Built crisp rhythmic patterns for Boot double-pip, Link-Lock double-chirp, Mode pip, Solid Horn, Police dual-chirp, Rapid pulse, Triple-chirp, Show cadence, Low-Bat alarm (>6.5V guard prevents USB backfeed false alarms), and Reverse truck beep.
+================================================================================
+Step 4.97: Multi-Tone Synth Restored with Hard 0V Detach Silence (November 30, 2026): [COMPLETED & READY TO FLASH]
+  - Veer requested keeping/improving the passive-like multi-tone voice while eliminating the unwanted continuous low-volume beep on silence.
+  - Root Fix in 07_v4_esp32_espnow_rover_rx.ino:
+    * Restored tuned resonant-band ledcWriteTone() melodies & sirens (1450-2794 Hz sweet spot for clear loud voice).
+    * When freqHz == 0, setBuzzerTone() explicitly detaches the LEDC timer (ledcDetach / ledcDetachPin) and executes digitalWrite(PIN_AUX_BUZZER, LOW) for a true 0.00V GND clamp with zero residual PWM leakage, plus >6.5V low-bat floor.
+================================================================================
+Step 4.98: Gear-9 Heavy-Turn Reboot Root Cause — 3S1P @ 10.6V Sag vs MP1584EN & BMS Cutoff (November 30, 2026): [DIAGNOSED]
+  - Empirical Symptom: Works cleanly at low gears, restarts every time on heavy Gear 9 turns with 3S1P Li-ion at 10.6 V.
+  - Electrical Diagnosis: Confirmed battery voltage sag (NOT primary loose wiring).
+    * 3S1P pack internal resistance (~0.25-0.30 Ohm) under 14-18A Gear-9 skid-turn load sags 3.6-5.4 V, plunging 10.6 V pack down to ~5.2-7.0 V under load.
+    * 3S BMS over-discharge protection trips at ~7.5-8.4 V (2.5-2.8 V/cell) and auto-resets when motors stop; MP1584EN buck (5V out) drops out below ~6.5-8.0 V input (V_OUT + 1.5-3.0 V bootstrap headroom, internal chip UVLO 2.6V / 4.5V min operating), starving ESP32 AMS1117-3.3V LDO and triggering Brownout Reset.
+  - Recommended Mitigations: Charge pack (12.4-12.6 V), limit 3S1P to Gears 1-6, upgrade to 3S2P or 25C 3S LiPo, and add Schottky diode + 1000uF 25V hold-up cap on MP1584EN input.
+================================================================================
+Step 4.99: Unified VDO.Ninja + Outdoor Sunlight Web Cockpit Deployed (November 30, 2026): [COMPLETED]
+  - Selected Architecture: Option 1 (Unified Browser Web HUD + Background 200+ Hz Python XInput/Serial Loop).
+  - Files Created / Updated:
+    * user/development/firmware/03_pc_cockpit/cockpit_hud.html: Fullscreen VDO.Ninja iframe with large-font SVG speedometer, battery/current bars, differential L/R PWM bars, RTT/Ares badges, critical alerts, 1-click SUNLIGHT MODE (white cards + 3px black borders + bold black digits for 200-nit outdoor screens), STATS/ROTATE/HUD toggles, and localStorage preference saving.
+    * user/development/firmware/03_pc_cockpit/pc_ground_station_cockpit.py: Added zero-dependency stdlib ThreadingHTTPServer + 30 Hz SSE (/events) + /api/action on port 8050 (0.0.0.0 so even a bright phone on hotspot can view HUD), auto-opens browser, and preserves USB unplug auto-quit + 200+ Hz direct control.
+================================================================================
+Step 4.100: Jio JP1-435AW Adapter Audit & CyberRover X5.2 Visual State Review (November 30, 2026): [COMPLETED]
+  - Adapter Verified Online (Jio Model JP1-435AW): Passive PoE Injector / Power Adapter with DC output 12 V / 2.9 A (35 W max) + 54 V / 0.66 A PoE (NEVER connect 54V port).
+  - Charging & Parallel Safety Verdict:
+    * JP1-435AW is a constant-voltage (CV) SMPS, NOT a 12.6 V CC/CV Li-ion charger. Connecting directly to a depleted 3S1P 2000mAh pack pushes uncontrolled ~2.9A+ inrush (>1.4C), stalls at ~90% (12.46 V), and risks overheating/unattended BMS trip. Recommended: dedicated 12.6 V 2A 3S CC/CV Li-ion charger (~1.3-1.6h @ 2A, ~2.2-2.5h @ 1A).
+    * NEVER run the rover with the 12.46 V adapter wired in parallel with the 10.6 V battery: Gear-9 turns pull 14-30 A (far above 2.9 A adapter limit) and voltage mismatch causes uncontrolled surge/back-feed.
+  - Physical State Inspected (user/media/cyberrover x5.2/):
+    * Real chassis running cleanly (ESP32 Zero PCB, aux TIP122 + 1000uF cap + buzzer on top deck, barrel charge lead routed to deck, front LED strips taped, Cosmic Byte Ares paired).
+    * Target body shell render (cyberrover_x52_mdf_top_cover_blueprint.png): 6-piece 3-5mm MDF black-and-yellow dustproof top cover with recessed linear LED headlights.
+================================================================================
+Step 4.101: Media Cleanup, Stable Release v4.5 Promotion & Build Sequence Recommendation (November 30, 2026): [COMPLETED]
+  - Renamed UUID/raw media files to descriptive engineering names:
+    * user/media/cyberrover x5.2/: cyberrover_x52_rover_ares_3q_view.jpg, cyberrover_x52_mdf_top_cover_blueprint.png, cyberrover_x52_rover_ares_front_angle.jpg, cyberrover_x52_top_deck_wiring.jpg, cyberrover_x52_front_bumper_low_view.jpg.
+    * user/media/cad_and_designs/: cyberrover_x5_v1_rear_master_switch_3q.jpg, cyberrover_x5_v1_stm32_s3_top_deck_wiring.jpg.
+    * user/media/videos/: cyberrover_x52_ground_test_20261130.mp4.
+  - Promoted v4.5 (shock-hardened 06/07 firmware, 5.422f VBAT, 0V-detach buzzer, Unified VDO.Ninja Sunlight Web HUD, USB auto-quit) to user/stable_versions/v4_espnow_direct_teleop/ and updated READMEs.
+  - Next Build Sequence Decision: Bench/clean-ground 5G OTG teleop FIRST (while ESP32 Micro-USB and buttons are exposed and cable clearances can be measured), then fabricate 6-piece MDF top cover SECOND with exact phone cradle + OTG slot, then rough outdoor 5G runs.
+================================================================================
+Step 4.102: 5G Tailscale UDP + Termux USB-OTG Bridge & Dual-Transport Stack Deployed (December 1, 2026): [COMPLETED & READY TO TEST]
+  - Verified Tailscale Mesh (Screenshots Inspected):
+    * Windows Laptop (laptop-pr6tvu2n): 100.76.181.47 (Connected)
+    * Rover Android 16 5G Phone (currently named laptop-x1504za-asus; rename via Tailscale Admin -> ... -> Edit machine name): 100.99.35.120 (Connected)
+    * Phone USB Serial Terminal confirmed both ESP32s detected over OTG.
+  - Files Created / Updated:
+    * user/development/firmware/08_5g_phone_otg_bridge/otg_bridge.c + start_5g_bridge.sh + README_5G_SETUP.md: Non-rooted Termux termux-usb + libusb_wrap_sys_device UDP(5005) <-> USB-UART(921600) bridge supporting both CP210x (0x10C4) and CH340/CH341 (0x1A86) with fresh-frame drain and immediate STAT: return forwarding.
+    * user/development/firmware/07_v4_esp32_espnow_rover_rx/07_v4_esp32_espnow_rover_rx.ino: Added OTG priority lock (ignores idle ESP-NOW while OTG active), 850 ms OTG failsafe timeout, and 50 Hz STAT:ACK_OK telemetry output over Serial0.
+    * user/development/firmware/03_pc_cockpit/pc_ground_station_cockpit.py: Added Mode [1] Local ESP-NOW USB Dongle vs Mode [2] 5G Tailscale UDP (default 100.99.35.120:5005, saved in tailscale_target.txt) sharing Ares, Web HUD, and 5G RTT measurement.
+================================================================================
+Step 4.103: First Live 5G Internet Teleoperation Verified (150-250 ms RTT) (December 1, 2026): [VERIFIED LIVE]
+  - Veer successfully ran Mode [2] 5G Tailscale UDP + Termux otg_bridge + Rover ESP32 OTG on hardware!
+  - Measured Round-Trip Time: ~150 ms to 250 ms over real 5G internet (Tailscale tunnel; next test: add VDO.Ninja camera in Chrome foreground + 1-tap Termux alias/widget shortcut).
+================================================================================
+Step 4.104: Terrace 5G Field Test Verified & VDO.Ninja Video Latency Optimization (December 1, 2026): [COMPLETED]
+  - Veer tested 5G control + VDO.Ninja live on the terrace: control had zero noticeable lag, while VDO.Ninja video lagged due to 1000 kbps @ 60 fps cellular uplink queuing and missing sender &lowlatency/&outboundvideobitrate flags.
+  - Updated user/development/firmware/03_pc_cockpit/cockpit_hud.html:
+    * Switched default VDO.Ninja viewer profile to codec=vp8 & videobitrate=500 with 1-click VP8/H264 and 500K/1000K toolbar toggles for instant on-field A/B comparison.
+    * Recommended phone push URL updated with &lowlatency&quality=2&maxframerate=30&outboundvideobitrate=500.
+================================================================================
+Step 4.105: Asphalt 9 Tactical HUD, Zero-Default Telemetry, 400us PWM-Averaged Current Sensing & VDO.Ninja Camera Audit (December 2, 2026): [COMPLETED]
+  - Remote Camera Switching Investigation (Gamepad Button A):
+    * Verified via VDO.Ninja docs (docs.vdo.ninja) that wss://api.vdo.ninja / HTTP API only exposes camera ON/OFF toggle (`camera: "toggle"`), PTZ/zoom, and mirror transforms (`remoteMirror`), NOT hardware front/rear lens switching on a standalone mobile Chrome `&push=` tab.
+    * Android Chrome blocks silent remote lens swapping mid-stream without either using two separate push streams or manually using VDO.Ninja Director UI controls. Kept Gamepad [A] on Turbo as requested ("if possible..."), while documenting optimized `&facing=rear` / `&facing=front` push links.
+  - Firmware Fix (user/development/firmware/07_v4_esp32_espnow_rover_rx/07_v4_esp32_espnow_rover_rx.ino):
+    * Fixed imaginary 12.40V default: `latestBatteryMv = 0` at initialization and `#else return 0`, plus `< 1500` mV noise clamp -> `0` so disconnected/unpowered divider reads `0.00V`.
+    * Fixed misleading identical motor current across Gears 1-9: upgraded `readDriverCurrentAmps()` from single-sample `analogReadMilliVolts()` (which caught instantaneous 10 kHz PWM ON-pulses regardless of duty cycle) to a 400 us (~4 PWM cycles) rolling average (`sumMv / count`) + `failsafeActive` guard so IL/IR scale proportionally from Gear 1 to Gear 9 and read `0.00 A` when stopped/disconnected. (Must re-flash Rover ESP32 with Arduino IDE to apply.)
+  - PC Cockpit Fix (user/development/firmware/03_pc_cockpit/pc_ground_station_cockpit.py):
+    * Replaced `"12.40V"` default with `"0.00V"` and forced zeroed snapshot telemetry (`battery_v=0.0`, `il=0.0`, `ir=0.0`, `speed_kmh=0.0`, `rtt_avg=0.0`, `l_pwm=0`, `r_pwm=0`) whenever offline/NO_ACK.
+    * Added real-time `online_sec` and `moving_sec` mission stopwatch tracking in the main loop and SSE stream.
+  - HUD Redesign (user/development/firmware/03_pc_cockpit/cockpit_hud.html):
+    * Top-Center: Asphalt 9-inspired sharp trapezoid speed bar (`clip-path: polygon`) + integrated Gear (`G1-G9`) & digital speedo plate (zero clutter).
+    * Top-Right: Semi-transparent sharp Battery readout (`0.00V` offline), Asphalt-style crimson Online/Moving stopwatch strip (`ON MM:SS | MOVE MM:SS.d`), and ACK / Control RTT / live VDO.Ninja `postMessage({ getStats: true })` Video Latency readout (`0 ms` offline).
+    * Bottom-Left: Left Motor Ampere (`IL`) in sleek trapezium SVG waveform graph + trapezium current bar (`0.00 A` offline).
+    * Bottom-Right: Right Motor Ampere (`IR`) in a 90-degree rotated vertical bar graph (`0-15A`) rising bottom-to-top (`0.00 A` offline).
+    * Bottom-Center: Pro Black & White fixed-width toggle dock with essential controls only (SUNLIGHT & top toolbar removed; fixed pixel widths prevent any resize/jitter on click).
+================================================================================
+Step 4.106: Terrace Micro-USB Snap Incident & Stable Release v5.0 Promotion + GitHub Sync (December 2, 2026): [COMPLETED]
+  - Hardware Incident Logged:
+    * During terrace staircase recovery catch, the Rover 30-pin ESP32 Micro-USB port/cable snapped off.
+    * Mode [1] local ESP-NOW driving remains intact once torn foil pads are verified free of 5V-GND shorts; flashing and 5G OTG recovery paths documented via TX0/RX0 USB-TTL (CP2102/CH340 direct with otg_bridge.c, or FT232 with VID addition) or zero-wire ESP32-S3 USB-C ESP-NOW bridge.
+    * Mechanical Design Rule Reinforced: USB Type-C ports (with 4 through-hole steel anchor legs even on USB 2.0 ESP32 boards) + 90-degree zip-tied cable strain relief are strongly preferred over surface-mount Micro-USB on external/exposed rover connectors.
+  - Promoted Stable Release v5.0 (user/stable_versions/v5_5g_tailscale_asphalt_hud/, Tag: v5.0-stable-5g-asphalt-hud):
+    * Snapshot includes Dual-Transport Cockpit (ESP-NOW + 5G Tailscale UDP), Asphalt 9 Tactical Web HUD, Termux USB-OTG Bridge (08_5g_phone_otg_bridge), updated 06_v4 / 07_v4 firmware (400us PWM current sensing & zero-default telemetry), LAUNCH_COCKPIT.bat, README.md, and V4_ESPNOW_ZERO_PCB_MASTER_BLUEPRINT.txt.
+    * Committed all pending media organization, v4.5 snapshot updates, 5G OTG bridge, Asphalt 9 HUD, and v5.0 release to GitHub origin/main with annotated tag.
+================================================================================
